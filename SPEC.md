@@ -48,8 +48,9 @@ Each one starts with acceptance tests, reviewed by a human before implementation
 ### 1. Object storage
 
 - Create, head, list and delete buckets.
-- Put, get, head and delete objects, including content type, user metadata and byte ranges.
-- ListObjectsV2 with prefix, delimiter and pagination.
+- Put, get, head and delete objects, including content type, content encoding, user metadata and byte ranges.
+- DeleteObjects, for up to 1,000 keys at once.
+- ListObjectsV2 and the older ListObjects, with prefix, delimiter and pagination.
 - One admin access key, supplied by configuration.
 
 **Done when:** objects round-trip byte for byte, including empty objects and keys with spaces, Unicode and `../`. Wrong credentials are refused. Data survives a restart. A 1 GB upload and download stays under 200 MB of server memory.
@@ -96,6 +97,10 @@ An unsupported operation or setting returns an error. It never silently succeeds
 ## Differences from AWS
 
 - There is one account, `000000000000`.
+- There is one region, `home-1` by default, which is not an AWS region.
+- CreateBucket without a location creates the bucket in that region. AWS takes a missing location to mean `us-east-1`.
+- A request signed for another region gets AWS's `AuthorizationHeaderMalformed` error without its `Region` element. Given that element, `boto3` silently retries S3 calls with the right region, which would hide the mistake.
+- CreateBucket returns `/bucket` as the location. Outside `us-east-1`, AWS returns a URL on `amazonaws.com`.
 - A bucket can trigger any function in the account without a separate Lambda permission.
 
 ## Facts to build on
@@ -103,16 +108,23 @@ An unsupported operation or setting returns an error. It never silently succeeds
 Observed from `boto3` 1.45.8 against a plain HTTP endpoint on `localhost`:
 
 - S3 requests use path-style URLs (`/bucket/key`).
-- S3 requests send `X-Amz-Content-SHA256: UNSIGNED-PAYLOAD`, so the signature does not protect the body.
+- S3 requests send the body's real SHA-256 in `X-Amz-Content-SHA256`, so the signature protects the body. Verify it before acknowledging the write. Over HTTPS, `boto3` can send `UNSIGNED-PAYLOAD` instead.
+- After a refusal sent before the body is read, `boto3` reuses the connection unless the response has `Connection: close`, and its next request fails.
 - `put_object` sends an `x-amz-checksum-crc32` header by default. Verify it before acknowledging the write.
 - `put_object` sends `Expect: 100-continue`.
+- `delete_objects` sends `x-amz-checksum-crc32`, not the `Content-MD5` that AWS's documentation asks for. Accept either.
+- `bucket.objects.all()` uses ListObjects, and `.delete()` on it uses DeleteObjects.
 - IAM uses form-encoded POST requests. Lambda uses REST paths with JSON.
 
 Signature Version 4 needs the original secret key, so access keys can't be stored as hashes. Restrict the data directory to the server's user.
+
+## Decisions made
+
+- **HTTP framework: Starlette on uvicorn.** uvicorn sends `100 Continue` only when the app starts reading the body, so a bad signature can be refused before the upload. Both are small and pure Python, and the ASGI interface lets the server be replaced. Route on `raw_path`, because Starlette's normal path is already decoded.
+- **Region: `home-1`, configurable.** There is only one region, so its name should say where it is. `boto3` accepts any name for S3, IAM and Lambda, but clients must set it. `MINICLOUD_REGION` changes it. Requests signed for another region are rejected. Where AWS treats `us-east-1` specially, follow the other regions: re-creating a bucket you own returns 409 `BucketAlreadyOwnedByYou`.
 
 ## Decisions still open
 
 Record each one here, with the reason, when it's made.
 
-- HTTP framework (before milestone 1).
 - Docker or rootless Podman (before milestone 4). Access to the Docker socket is equivalent to root on the host.
