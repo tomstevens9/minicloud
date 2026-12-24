@@ -1,7 +1,7 @@
 """What the storage component returns."""
 
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime
 
 
@@ -17,7 +17,7 @@ class ObjectProperties:
 
     content_type: str
     content_encoding: str | None = None
-    metadata: Mapping[str, str] | None = None
+    metadata: Mapping[str, str] = field(default_factory=dict)
     keep_crc32: bool = False
     """Whether to report the CRC32 later. S3 only does if the uploader sent one."""
 

@@ -6,21 +6,25 @@ A file the database doesn't mention is left over from an interrupted write, and 
 startup. Bucket names and keys are only ever stored in the database.
 """
 
+import base64
 import fcntl
+import hashlib
+import json
+import os
 import sqlite3
 import threading
-from collections.abc import Iterator
+import uuid
+import zlib
+from collections.abc import Iterable, Iterator
 from contextlib import contextmanager
 from datetime import UTC, datetime
 from pathlib import Path
+from types import TracebackType
+from typing import Any, BinaryIO, Self
 
-from minicloud.storage.errors import (
-    BucketExists,
-    BucketNotEmpty,
-    BucketNotFound,
-)
-from minicloud.storage.models import Bucket
-from minicloud.storage.names import check_bucket_name
+from minicloud.storage.errors import BucketExists, BucketNotEmpty, BucketNotFound, ObjectNotFound
+from minicloud.storage.models import Bucket, Digests, ObjectInfo, ObjectProperties
+from minicloud.storage.names import check_bucket_name, check_key, check_metadata
 
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS buckets (
@@ -44,10 +48,10 @@ CREATE TABLE IF NOT EXISTS objects (
 ) STRICT;
 """
 
-_INFO_COLUMNS = "key, size, md5, crc32, content_type, content_encoding, metadata, modified_at"
-
-# Sorts after every key, because this byte never appears in UTF-8.
-_AFTER_EVERY_KEY = b"\xff"
+_FIND_OBJECT = """
+SELECT file, key, size, md5, crc32, content_type, content_encoding, metadata, modified_at
+FROM objects WHERE bucket = ? AND key = ?
+"""
 
 
 class DataDirectoryInUse(Exception):
@@ -112,7 +116,69 @@ class Storage:
                 raise BucketNotEmpty(name)
             database.execute("DELETE FROM buckets WHERE name = ?", (name,))
 
+    # Objects
+
+    def create_upload(self, bucket: str, key: str, properties: ObjectProperties) -> "Upload":
+        """Start writing an object. It doesn't exist until the upload is committed."""
+        check_key(key)
+        check_metadata(properties.metadata)
+        self.check_bucket(bucket)
+        return Upload(self, self._files / uuid.uuid4().hex, bucket, key, properties)
+
+    def open_object(self, bucket: str, key: str) -> tuple[ObjectInfo, BinaryIO]:
+        """Return an object's details and an open file, which the caller must close.
+
+        The file stays readable if the object is replaced or deleted in the meantime.
+        """
+        with self._transaction() as database:
+            row = _find_object(database, bucket, key)
+            return _to_info(row[1:]), (self._files / row[0]).open("rb")
+
+    def get_object_info(self, bucket: str, key: str) -> ObjectInfo:
+        with self._transaction() as database:
+            return _to_info(_find_object(database, bucket, key)[1:])
+
+    def delete_objects(self, bucket: str, keys: Iterable[str]) -> None:
+        """Delete all the keys or, if this fails, none. Missing keys are not an error."""
+        files = []
+        with self._transaction() as database:
+            _require_bucket(database, bucket)
+            for key in keys:
+                files += database.execute(
+                    "DELETE FROM objects WHERE bucket = ? AND key = ? RETURNING file",
+                    (bucket, key.encode()),
+                ).fetchall()
+        for (name,) in files:
+            (self._files / name).unlink(missing_ok=True)
+
     # Internals
+
+    def _record_object(self, upload: "Upload", size: int, digests: Digests) -> None:
+        """Make a finished upload visible, replacing any object with the same key."""
+        properties = upload.properties
+        where = (upload.bucket, upload.key.encode())
+        with self._transaction() as database:
+            # The bucket may have been deleted during the upload.
+            _require_bucket(database, upload.bucket)
+            replaced = database.execute(
+                "SELECT file FROM objects WHERE bucket = ? AND key = ?", where
+            ).fetchone()
+            database.execute(
+                "INSERT OR REPLACE INTO objects VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (
+                    *where,
+                    upload.path.name,
+                    size,
+                    digests.md5,
+                    digests.crc32 if properties.keep_crc32 else None,
+                    properties.content_type,
+                    properties.content_encoding,
+                    json.dumps(dict(properties.metadata)),
+                    _now(),
+                ),
+            )
+        if replaced:
+            (self._files / replaced[0]).unlink(missing_ok=True)
 
     @contextmanager
     def _transaction(self) -> Iterator[sqlite3.Connection]:
@@ -132,6 +198,94 @@ class Storage:
         for path in self._files.iterdir():
             if path.name not in known:
                 path.unlink()
+
+
+class Upload:
+    """An object being written. Leaving the `with` block without committing discards it."""
+
+    def __init__(
+        self, storage: Storage, path: Path, bucket: str, key: str, properties: ObjectProperties
+    ) -> None:
+        self.path = path
+        self.bucket = bucket
+        self.key = key
+        self.properties = properties
+        self._storage = storage
+        self._file = path.open("xb")
+        self._size = 0
+        self._md5 = hashlib.md5(usedforsecurity=False)
+        self._sha256 = hashlib.sha256()
+        self._crc32 = 0
+        self._committed = False
+
+    def __enter__(self) -> Self:
+        return self
+
+    def __exit__(
+        self,
+        exception_type: type[BaseException] | None,
+        exception: BaseException | None,
+        exception_traceback: TracebackType | None,
+    ) -> None:
+        self._file.close()
+        if not self._committed:
+            self.path.unlink(missing_ok=True)
+
+    def write(self, data: bytes | bytearray) -> None:
+        self._file.write(data)
+        self._size += len(data)
+        self._md5.update(data)
+        self._sha256.update(data)
+        self._crc32 = zlib.crc32(data, self._crc32)
+
+    def digests(self) -> Digests:
+        """Checksums of everything written so far."""
+        return Digests(
+            md5=self._md5.hexdigest(),
+            sha256=self._sha256.hexdigest(),
+            crc32=base64.b64encode(self._crc32.to_bytes(4, "big")).decode(),
+        )
+
+    def commit(self) -> None:
+        """Make the object visible, once it is safely on disk."""
+        self._file.flush()
+        os.fsync(self._file.fileno())
+        self._file.close()
+        _flush_directory(self.path.parent)
+        self._storage._record_object(self, self._size, self.digests())
+        self._committed = True
+
+
+def _flush_directory(path: Path) -> None:
+    """Make sure that new files in a directory are still there after a power cut."""
+    descriptor = os.open(path, os.O_RDONLY)
+    try:
+        os.fsync(descriptor)
+    finally:
+        os.close(descriptor)
+
+
+def _find_object(database: sqlite3.Connection, bucket: str, key: str) -> tuple[Any, ...]:
+    """Return the object's file name, followed by what _to_info needs."""
+    row: tuple[Any, ...] | None = database.execute(_FIND_OBJECT, (bucket, key.encode())).fetchone()
+    if row is None:
+        _require_bucket(database, bucket)
+        raise ObjectNotFound(key)
+    return row
+
+
+def _to_info(row: tuple[Any, ...]) -> ObjectInfo:
+    key, size, md5, crc32, content_type, content_encoding, metadata, modified_at = row
+    return ObjectInfo(
+        key.decode(),
+        size,
+        md5,
+        crc32,
+        content_type,
+        content_encoding,
+        json.loads(metadata),
+        _to_datetime(modified_at),
+    )
 
 
 def _require_bucket(database: sqlite3.Connection, name: str) -> None:

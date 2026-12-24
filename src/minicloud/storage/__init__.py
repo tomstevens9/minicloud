@@ -11,7 +11,7 @@ from minicloud.storage.errors import (
     StorageError,
 )
 from minicloud.storage.models import Bucket, Digests, Listing, ObjectInfo, ObjectProperties
-from minicloud.storage.store import DataDirectoryInUse, Storage
+from minicloud.storage.store import DataDirectoryInUse, Storage, Upload
 
 __all__ = [
     "Bucket",
@@ -29,4 +29,5 @@ __all__ = [
     "ObjectProperties",
     "Storage",
     "StorageError",
+    "Upload",
 ]

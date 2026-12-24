@@ -8,7 +8,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from urllib.parse import unquote_to_bytes
 
-from minicloud.gateway import buckets
+from minicloud.gateway import buckets, objects
 from minicloud.gateway.call import Call, Operation, check_checksum_headers
 from minicloud.gateway.errors import S3Error
 
@@ -34,6 +34,21 @@ _BUCKET_OPERATIONS = {
     "PUT": Operation("s3:CreateBucket", buckets.create_bucket),
     "HEAD": Operation("s3:ListBucket", buckets.head_bucket),
     "DELETE": Operation("s3:DeleteBucket", buckets.delete_bucket),
+}
+_OBJECT_OPERATIONS = {
+    "PUT": Operation(
+        "s3:PutObject",
+        objects.put_object,
+        headers=frozenset({"x-amz-checksum-crc32", "x-amz-sdk-checksum-algorithm"}),
+        accepts_metadata=True,
+    ),
+    "GET": Operation(
+        "s3:GetObject", objects.get_object, headers=frozenset({"x-amz-checksum-mode"})
+    ),
+    "HEAD": Operation(
+        "s3:GetObject", objects.head_object, headers=frozenset({"x-amz-checksum-mode"})
+    ),
+    "DELETE": Operation("s3:DeleteObject", objects.delete_object),
 }
 
 
@@ -82,6 +97,8 @@ def choose_operation(method: str, target: Target, query: Mapping[str, str]) -> O
         operation = _LIST_BUCKETS if method == "GET" and not target.key else None
     elif not target.key:
         operation = _BUCKET_OPERATIONS.get(method)
+    else:
+        operation = _OBJECT_OPERATIONS.get(method)
     if operation is None:
         raise S3Error("NotImplemented")
     unknown = sorted(query.keys() - operation.query)
