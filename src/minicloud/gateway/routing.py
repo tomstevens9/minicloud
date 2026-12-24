@@ -8,7 +8,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from urllib.parse import unquote_to_bytes
 
-from minicloud.gateway import buckets, objects
+from minicloud.gateway import buckets, bulk_delete, listing, objects
 from minicloud.gateway.call import Call, Operation, check_checksum_headers
 from minicloud.gateway.errors import S3Error
 
@@ -35,6 +35,21 @@ _BUCKET_OPERATIONS = {
     "HEAD": Operation("s3:ListBucket", buckets.head_bucket),
     "DELETE": Operation("s3:DeleteBucket", buckets.delete_bucket),
 }
+_LISTING_PARAMETERS = frozenset({"prefix", "delimiter", "max-keys", "encoding-type"})
+_LIST_OBJECTS = Operation(
+    "s3:ListBucket", listing.list_objects, query=_LISTING_PARAMETERS | {"marker"}
+)
+_LIST_OBJECTS_V2 = Operation(
+    "s3:ListBucket",
+    listing.list_objects_v2,
+    query=_LISTING_PARAMETERS | {"list-type", "continuation-token", "start-after"},
+)
+_DELETE_OBJECTS = Operation(
+    "s3:DeleteObject",
+    bulk_delete.delete_objects,
+    query=frozenset({"delete"}),
+    headers=frozenset({"x-amz-checksum-crc32", "x-amz-sdk-checksum-algorithm"}),
+)
 _OBJECT_OPERATIONS = {
     "PUT": Operation(
         "s3:PutObject",
@@ -95,6 +110,10 @@ def choose_operation(method: str, target: Target, query: Mapping[str, str]) -> O
     operation: Operation | None = None
     if not target.bucket:
         operation = _LIST_BUCKETS if method == "GET" and not target.key else None
+    elif not target.key and method == "GET":
+        operation = _LIST_OBJECTS_V2 if "list-type" in query else _LIST_OBJECTS
+    elif not target.key and method == "POST":
+        operation = _DELETE_OBJECTS if "delete" in query else None
     elif not target.key:
         operation = _BUCKET_OPERATIONS.get(method)
     else:

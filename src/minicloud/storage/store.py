@@ -23,7 +23,7 @@ from types import TracebackType
 from typing import Any, BinaryIO, Self
 
 from minicloud.storage.errors import BucketExists, BucketNotEmpty, BucketNotFound, ObjectNotFound
-from minicloud.storage.models import Bucket, Digests, ObjectInfo, ObjectProperties
+from minicloud.storage.models import Bucket, Digests, Listing, ObjectInfo, ObjectProperties
 from minicloud.storage.names import check_bucket_name, check_key, check_metadata
 
 _SCHEMA = """
@@ -52,6 +52,14 @@ _FIND_OBJECT = """
 SELECT file, key, size, md5, crc32, content_type, content_encoding, metadata, modified_at
 FROM objects WHERE bucket = ? AND key = ?
 """
+
+_LIST_OBJECTS = """
+SELECT key, size, md5, crc32, content_type, content_encoding, metadata, modified_at
+FROM objects WHERE bucket = ? AND key >= ? AND key < ? ORDER BY key
+"""
+
+# Sorts after every key, because this byte never appears in UTF-8.
+_AFTER_EVERY_KEY = b"\xff"
 
 
 class DataDirectoryInUse(Exception):
@@ -137,6 +145,34 @@ class Storage:
     def get_object_info(self, bucket: str, key: str) -> ObjectInfo:
         with self._transaction() as database:
             return _to_info(_find_object(database, bucket, key)[1:])
+
+    def list_objects(
+        self, bucket: str, *, prefix: str = "", delimiter: str = "", after: str = "", limit: int
+    ) -> Listing:
+        """List up to `limit` objects and common prefixes that sort later than `after`.
+
+        With a delimiter, all the keys that have the same text between the prefix and the next
+        delimiter are represented by one common prefix.
+        """
+        entries: list[ObjectInfo | str] = []
+        start, stop = _key_range(prefix.encode(), delimiter.encode(), after.encode())
+        with self._transaction() as database:
+            _require_bucket(database, bucket)
+            while limit > 0 and start < stop:
+                # Each pass ends at a common prefix, so that the keys inside it are skipped
+                # and not read.
+                for row in database.execute(_LIST_OBJECTS, (bucket, start, stop)):
+                    if len(entries) == limit:
+                        return Listing(entries, truncated=True)
+                    group = _common_prefix(row[0], prefix.encode(), delimiter.encode())
+                    if group is not None:
+                        entries.append(group.decode())
+                        start = _after_all_starting_with(group)
+                        break
+                    entries.append(_to_info(row))
+                else:
+                    break
+        return Listing(entries, truncated=False)
 
     def delete_objects(self, bucket: str, keys: Iterable[str]) -> None:
         """Delete all the keys or, if this fails, none. Missing keys are not an error."""
@@ -286,6 +322,35 @@ def _to_info(row: tuple[Any, ...]) -> ObjectInfo:
         json.loads(metadata),
         _to_datetime(modified_at),
     )
+
+
+def _key_range(prefix: bytes, delimiter: bytes, after: bytes) -> tuple[bytes, bytes]:
+    """The first key to consider when listing, and the first one that is out of range."""
+    start = prefix
+    if after:
+        # A zero byte makes the smallest key that is greater than `after`.
+        start = max(start, after + b"\0")
+        # If `after` is in a group, that group's common prefix sorts before it, or is equal to it,
+        # so the whole group has been dealt with.
+        group = _common_prefix(after, prefix, delimiter)
+        if group is not None:
+            start = _after_all_starting_with(group)
+    return start, _after_all_starting_with(prefix)
+
+
+def _common_prefix(key: bytes, prefix: bytes, delimiter: bytes) -> bytes | None:
+    if not delimiter or not key.startswith(prefix):
+        return None
+    position = key.find(delimiter, len(prefix))
+    return None if position < 0 else key[: position + len(delimiter)]
+
+
+def _after_all_starting_with(prefix: bytes) -> bytes:
+    """The smallest value that sorts after every key with this prefix."""
+    if not prefix:
+        return _AFTER_EVERY_KEY
+    # UTF-8 never contains the byte 0xff, so the last byte can always be increased.
+    return prefix[:-1] + bytes([prefix[-1] + 1])
 
 
 def _require_bucket(database: sqlite3.Connection, name: str) -> None:
