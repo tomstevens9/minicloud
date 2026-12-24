@@ -1,0 +1,111 @@
+"""The ASGI application: one request in, one response and one log line out."""
+
+import json
+import logging
+import time
+import traceback
+import uuid
+from datetime import UTC, datetime
+
+from starlette.requests import ClientDisconnect, Request
+from starlette.responses import Response
+from starlette.types import Message, Receive, Scope, Send
+
+from minicloud.gateway.errors import S3Error
+from minicloud.gateway.signature import SignedRequest, authenticate
+from minicloud.gateway.xml import render
+from minicloud.identity import Identity
+
+_log = logging.getLogger("minicloud.requests")
+
+# Unread bodies up to this size are read and thrown away so that the connection can be reused.
+_MAX_DISCARDED_BODY = 1024 * 1024
+
+
+class _TrackedReceive:
+    """Passes on the request body, and notes when the end of it has arrived."""
+
+    def __init__(self, receive: Receive) -> None:
+        self._receive = receive
+        self.finished = False
+
+    async def __call__(self) -> Message:
+        message = await self._receive()
+        if message["type"] == "http.request" and not message.get("more_body", False):
+            self.finished = True
+        return message
+
+
+class Gateway:
+    def __init__(self, identity: Identity, region: str) -> None:
+        self._identity = identity
+        self._region = region
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        body = _TrackedReceive(receive)
+        request = Request(scope, body)
+        started = time.monotonic()
+        entry: dict[str, object] = {
+            "time": datetime.now(UTC).isoformat(timespec="milliseconds"),
+            "request_id": uuid.uuid4().hex.upper(),
+            "method": request.method,
+            # Not the query string, which holds the signature in a presigned URL.
+            "path": scope["raw_path"].decode("latin-1"),
+        }
+        try:
+            response = await self._respond(request, entry)
+            response.headers["x-amz-request-id"] = str(entry["request_id"])
+            entry["status"] = response.status_code
+            if not body.finished:
+                await _finish_body(request, response)
+            await response(scope, receive, send)
+        except ClientDisconnect:
+            entry["disconnected"] = True
+        finally:
+            entry["milliseconds"] = round((time.monotonic() - started) * 1000, 1)
+            _log.info(json.dumps(entry))
+
+    async def _respond(self, request: Request, entry: dict[str, object]) -> Response:
+        try:
+            return await self._handle(request)
+        except S3Error as error:
+            refusal = error
+        except ClientDisconnect:
+            raise
+        except Exception:
+            entry["exception"] = traceback.format_exc()
+            refusal = S3Error("InternalError")
+        entry["error"] = refusal.code
+        body = render(
+            "Error",
+            [
+                ("Code", refusal.code),
+                ("Message", refusal.message),
+                ("RequestId", str(entry["request_id"])),
+            ],
+            namespace=False,
+        )
+        return Response(body, refusal.status, refusal.headers, "application/xml")
+
+    async def _handle(self, request: Request) -> Response:
+        scope = request.scope
+        signed = SignedRequest(
+            request.method, scope["raw_path"], scope["query_string"], scope["headers"]
+        )
+        authenticate(signed, self._identity, self._region, datetime.now(UTC))
+        raise S3Error("NotImplemented")
+
+
+async def _finish_body(request: Request, response: Response) -> None:
+    """Deal with a body that was not read, which would be mistaken for the next request."""
+    length = request.headers.get("content-length", "0")
+    has_body = length != "0" or "transfer-encoding" in request.headers
+    if not has_body:
+        return
+    # A client that sent Expect is waiting for permission to send its body, so there is nothing
+    # to read. It gets the refusal instead.
+    if "expect" not in request.headers and length.isdigit() and int(length) <= _MAX_DISCARDED_BODY:
+        async for _ in request.stream():
+            pass
+    else:
+        response.headers["connection"] = "close"

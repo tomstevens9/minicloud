@@ -1,0 +1,72 @@
+"""S3 error responses.
+
+https://docs.aws.amazon.com/AmazonS3/latest/API/API_Error.html
+"""
+
+from collections.abc import Mapping
+
+_ERRORS = {
+    "AccessDenied": (403, "Access Denied"),
+    "AuthorizationHeaderMalformed": (400, "The authorization header you provided is invalid."),
+    "BadDigest": (400, "The checksum you specified did not match what we received."),
+    "BucketAlreadyOwnedByYou": (
+        409,
+        "The bucket you tried to create already exists, and you own it.",
+    ),
+    "BucketNotEmpty": (409, "The bucket you tried to delete is not empty."),
+    "EntityTooLarge": (400, "Your proposed upload exceeds the maximum allowed object size."),
+    "InternalError": (500, "We encountered an internal error. Please try again."),
+    "InvalidAccessKeyId": (
+        403,
+        "The AWS access key ID you provided does not exist in our records.",
+    ),
+    "InvalidArgument": (400, "Invalid Argument"),
+    "InvalidBucketName": (400, "The specified bucket is not valid."),
+    "InvalidDigest": (400, "The Content-MD5 you specified is not valid."),
+    "InvalidLocationConstraint": (400, "The specified location constraint is not valid."),
+    "InvalidRange": (416, "The requested range cannot be satisfied."),
+    "InvalidRequest": (400, "The request is not valid."),
+    "InvalidURI": (400, "The specified URI couldn't be parsed."),
+    "KeyTooLongError": (400, "Your key is too long."),
+    "MalformedXML": (
+        400,
+        "The XML you provided was not well-formed or did not validate against our published "
+        "schema.",
+    ),
+    "MaxMessageLengthExceeded": (400, "Your request was too large."),
+    "MetadataTooLarge": (
+        400,
+        "Your metadata headers exceed the maximum allowed metadata size.",
+    ),
+    "MissingContentLength": (411, "You must provide the Content-Length HTTP header."),
+    "NoSuchBucket": (404, "The specified bucket does not exist."),
+    "NoSuchKey": (404, "The specified key does not exist."),
+    "NotImplemented": (501, "The request needs functionality that is not implemented."),
+    "RequestTimeTooSkewed": (
+        403,
+        "The difference between the request time and the server's time is too large.",
+    ),
+    "SignatureDoesNotMatch": (
+        403,
+        "The request signature we calculated does not match the signature you provided. Check "
+        "your secret access key and signing method.",
+    ),
+    # Not in AWS's list, but it is what S3 sends.
+    "XAmzContentSHA256Mismatch": (
+        400,
+        "The provided 'x-amz-content-sha256' header does not match what was computed.",
+    ),
+}
+
+
+class S3Error(Exception):
+    """A refusal that is reported to the client."""
+
+    def __init__(
+        self, code: str, message: str | None = None, headers: Mapping[str, str] | None = None
+    ) -> None:
+        self.code = code
+        self.status, default_message = _ERRORS[code]
+        self.message = message or default_message
+        self.headers = dict(headers or {})
+        super().__init__(f"{code}: {self.message}")
