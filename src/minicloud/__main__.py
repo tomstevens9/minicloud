@@ -9,6 +9,7 @@ import uvicorn
 from minicloud.gateway import Gateway
 from minicloud.identity import AccessKey, Identity
 from minicloud.settings import SettingsError, load_settings
+from minicloud.storage import DataDirectoryInUse, Storage
 
 
 def main() -> None:
@@ -20,11 +21,14 @@ def main() -> None:
     logging.basicConfig(level=logging.INFO, format="%(message)s", stream=sys.stdout)
     # Everything the server creates is readable only by its own user.
     os.umask(0o077)
-    settings.data_dir.mkdir(parents=True, exist_ok=True)
+    try:
+        storage = Storage(settings.data_dir / "storage")
+    except DataDirectoryInUse:
+        sys.exit(f"minicloud: another server is already using {settings.data_dir}")
 
     admin = AccessKey(settings.admin_access_key_id, settings.admin_secret_access_key)
     uvicorn.run(
-        Gateway(Identity(admin), settings.region),
+        Gateway(Identity(admin), storage, settings.region),
         host=settings.host,
         port=settings.port,
         lifespan="off",

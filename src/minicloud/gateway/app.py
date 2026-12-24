@@ -11,10 +11,33 @@ from starlette.requests import ClientDisconnect, Request
 from starlette.responses import Response
 from starlette.types import Message, Receive, Scope, Send
 
+from minicloud.gateway.call import Call
 from minicloud.gateway.errors import S3Error
+from minicloud.gateway.routing import check_headers, choose_operation, parse_query, parse_target
 from minicloud.gateway.signature import SignedRequest, authenticate
 from minicloud.gateway.xml import render
 from minicloud.identity import Identity
+from minicloud.storage import (
+    BucketExists,
+    BucketNotEmpty,
+    BucketNotFound,
+    InvalidBucketName,
+    KeyTooLong,
+    MetadataTooLarge,
+    ObjectNotFound,
+    Storage,
+    StorageError,
+)
+
+_STORAGE_ERRORS: dict[type[StorageError], str] = {
+    BucketExists: "BucketAlreadyOwnedByYou",
+    BucketNotEmpty: "BucketNotEmpty",
+    BucketNotFound: "NoSuchBucket",
+    InvalidBucketName: "InvalidBucketName",
+    KeyTooLong: "KeyTooLongError",
+    MetadataTooLarge: "MetadataTooLarge",
+    ObjectNotFound: "NoSuchKey",
+}
 
 _log = logging.getLogger("minicloud.requests")
 
@@ -37,8 +60,9 @@ class _TrackedReceive:
 
 
 class Gateway:
-    def __init__(self, identity: Identity, region: str) -> None:
+    def __init__(self, identity: Identity, storage: Storage, region: str) -> None:
         self._identity = identity
+        self._storage = storage
         self._region = region
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
@@ -70,6 +94,8 @@ class Gateway:
             return await self._handle(request)
         except S3Error as error:
             refusal = error
+        except StorageError as error:
+            refusal = S3Error(_STORAGE_ERRORS[type(error)])
         except ClientDisconnect:
             raise
         except Exception:
@@ -92,8 +118,18 @@ class Gateway:
         signed = SignedRequest(
             request.method, scope["raw_path"], scope["query_string"], scope["headers"]
         )
-        authenticate(signed, self._identity, self._region, datetime.now(UTC))
-        raise S3Error("NotImplemented")
+        caller, service = authenticate(signed, self._identity, self._region, datetime.now(UTC))
+        if service != "s3":
+            raise S3Error("NotImplemented", f"The service '{service}' is not implemented.")
+
+        target = parse_target(scope["raw_path"])
+        query = parse_query(scope["query_string"])
+        operation = choose_operation(request.method, target, query)
+        if not self._identity.is_allowed(caller, operation.action, target.arn):
+            raise S3Error("AccessDenied")
+        call = Call(self._storage, self._region, request, target.bucket, target.key, query)
+        check_headers(call, operation)
+        return await operation.handle(call)
 
 
 async def _finish_body(request: Request, response: Response) -> None:
