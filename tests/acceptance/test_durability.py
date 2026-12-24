@@ -78,7 +78,7 @@ def test_everything_survives_a_restart(installation: Installation) -> None:
         s3.put_object(Bucket="bucket", Key="deleted", Body=b"body")
         s3.delete_object(Bucket="bucket", Key="deleted")
         s3.delete_bucket(Bucket="deleted-bucket")
-        before = s3.head_object(Bucket="bucket", Key="a/../\u00e9")
+        before = s3.head_object(Bucket="bucket", Key="a/../\u00e9", ChecksumMode="ENABLED")
         buckets_before = s3.list_buckets()["Buckets"]
 
     with installation.run() as server:

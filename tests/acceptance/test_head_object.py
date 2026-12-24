@@ -21,7 +21,7 @@ def test_head_describes_the_object_as_get_does(s3: S3Client, bucket: str, body: 
         Bucket=bucket, Key="key", Body=body, ContentType="image/png", Metadata={"rating": "5"}
     )
 
-    head = s3.head_object(Bucket=bucket, Key="key")
+    head = s3.head_object(Bucket=bucket, Key="key", ChecksumMode="ENABLED")
     got = s3.get_object(Bucket=bucket, Key="key")
 
     assert head["ResponseMetadata"]["HTTPStatusCode"] == 200
