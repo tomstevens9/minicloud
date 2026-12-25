@@ -2,6 +2,8 @@
 
 A small, AWS-compatible cloud that runs on one Linux machine: object storage, identity and functions.
 
+It is meant to be used, not only tested: services on the machine will depend on it and keep real data in it. Long-running services, such as web apps and databases, run outside it, under systemd or Docker, and use it through the AWS APIs.
+
 ## Finish line
 
 One acceptance test, using unmodified `boto3` with only the endpoint, region and credentials set:
@@ -12,7 +14,7 @@ One acceptance test, using unmodified `boto3` with only the endpoint, region and
 4. Within 30 seconds, a thumbnail made by the function appears in `thumbnails`.
 5. The user is refused when writing to `thumbnails`, and the function is refused when writing to `photos`.
 
-v1 is done when this passes from a clean checkout, and still passes after the server is restarted between steps 2 and 3.
+This must pass from a clean checkout, and still pass after the server is restarted between steps 2 and 3. v1 is done when it does and every milestone below is complete.
 
 ## Architecture
 
@@ -22,11 +24,13 @@ v1 is done when this passes from a clean checkout, and still passes after the se
 | **Identity** | Users, access keys, roles, policies, allow/deny decisions |
 | **Storage** | Buckets, objects, multipart uploads, notification settings |
 | **Functions** | Function code, containers, invocation, logs |
-| **Events** | Durable queue between storage and functions, with retries |
+| **Events** | Durable queue between storage and functions, with retries, and schedules |
+| **Console** | Web pages for looking after the other components |
 
-- v1 is one process with one public port. Components are separate Python packages, so they can be split out later.
+- v1 is one process with two ports. The API port serves only AWS requests. The management port serves the health check, the console and the doc site, because any path on the API port, such as `/console`, could be a bucket.
+- Components are separate Python packages, so they can be split out later.
 - A component calls another only through that component's public interface. It never reads another's tables or files.
-- The gateway authenticates every request and asks identity for a decision before calling a component.
+- The gateway authenticates every request and asks identity for a decision before calling a component. The console does the same for its own requests.
 - The gateway routes on the service name in the signature's credential scope: `s3`, `iam` or `lambda`.
 - Metadata lives in SQLite. Object data and function code live on the filesystem. Everything sits under one data directory.
 
@@ -34,12 +38,14 @@ v1 is done when this passes from a clean checkout, and still passes after the se
 
 - **Compatibility:** AWS's documentation and `boto3`'s behaviour are the reference. Any deliberate difference is listed under "Differences from AWS".
 - **Errors:** return AWS's error code and HTTP status, so `boto3` raises the usual exception.
-- **Authentication:** Signature Version 4 in the `Authorization` header. Reject unsigned requests, bad signatures and clocks more than 15 minutes out.
+- **Authentication:** on the API port, Signature Version 4 in the `Authorization` header. Reject unsigned requests, bad signatures and clocks more than 15 minutes out.
 - **Durability:** an acknowledged write survives killing the process. A failed or interrupted write never leaves a partial object visible.
 - **Memory:** object bodies are streamed. Memory use doesn't grow with object size.
 - **Paths:** bucket names, keys and function names never become filesystem paths directly.
-- **Network:** the server listens on `127.0.0.1` by default. It is not safe to expose to the internet.
+- **Network:** both ports listen on `127.0.0.1` by default. Neither is safe to expose to the internet.
 - **Logs:** one structured line per request, with a request ID. Never log secrets, signatures or object contents.
+- **Upgrades:** the database records its schema version. A newer server upgrades an older data directory without losing data. An older server refuses to open a newer one.
+- **Documentation:** Markdown in this repository, updated in the same milestone as the behaviour it describes. It covers getting started, operating the server, and which operations are supported. Milestone 8 builds a site from the same files, so they are the only copy.
 
 ## Milestones
 
@@ -58,8 +64,10 @@ Each one starts with acceptance tests, reviewed by a human before implementation
 ### 2. Multipart uploads
 
 - Create, upload part, list parts, complete and abort.
+- The schema version described under "Upgrades". A data directory from milestone 1 has none, and must still open.
+- A `README.md` with a quickstart and the supported operations.
 
-**Done when:** `upload_file` and `download_file` work on a 100 MB file with `boto3`'s default settings. An aborted upload leaves nothing on disk.
+**Done when:** `upload_file` and `download_file` work on a 100 MB file with `boto3`'s default settings. An aborted upload leaves nothing on disk. A data directory written by milestone 1 opens with its objects intact, and one with a newer schema version is refused unchanged. The quickstart works from a clean checkout.
 
 ### 3. Identity
 
@@ -70,17 +78,30 @@ Each one starts with acceptance tests, reviewed by a human before implementation
 
 **Done when:** a table of policy cases passes, and a deleted access key stops working immediately. A policy containing an unsupported element is rejected, not ignored.
 
-### 4. Functions
+### 4. Deployment
+
+- A systemd unit that runs the server as its own user, starts it at boot and restarts it after a crash.
+- A health check on the management port. It needs no credentials and reveals nothing but whether the server is working.
+- A backup command that works while the server is running, and a restore command that only writes to an empty data directory.
+- Uploads are refused before the disk is completely full. Reading and deleting still work.
+- An operations guide: installing, configuring, upgrading, backing up, restoring and finding problems in the logs.
+
+A plain copy of a running server's data directory is not a safe backup, because the database and the object files may not match. Startup also deletes object files that the database doesn't mention, so an older database put beside newer files would lose the newer objects. The operations guide must warn about both. A backup contains secret keys, so only its owner may read it.
+
+**Done when:** a backup taken during uploads and deletes restores to a server where every listed object can be read and matches its checksum. Restoring over existing data is refused. The server comes back after being killed and after a reboot. Following the guide on a clean machine gives a working service.
+
+### 5. Functions
 
 - Create, get, list, update the code of, delete and synchronously invoke functions.
 - Python handlers deployed as zip files, one container per invocation.
+- Environment variables set on the function. They may hold secrets, so they are never logged.
 - Limits on time, memory, CPU and process count. Not root, and no access to the host filesystem.
 - Temporary credentials for the function's role, and an endpoint setting so `boto3` works inside the handler.
-- Containers can reach the gateway but not the internet.
+- Containers can reach the API port, but not the management port or the internet.
 
 **Done when:** a handler can read a bucket its role allows and not one it doesn't. An infinite loop, a memory hog and a crash each return the right error and leave no container behind.
 
-### 5. Events
+### 6. Events
 
 - Bucket notifications for `s3:ObjectCreated:*`, with prefix and suffix filters.
 - The event is recorded durably with the object write, then delivered at least once.
@@ -88,9 +109,31 @@ Each one starts with acceptance tests, reviewed by a human before implementation
 
 **Done when:** the finish line test passes, and an event queued before the server is killed is delivered after it restarts.
 
+### 7. Schedules
+
+- Invoke a function at a fixed interval or at set times, through an AWS-compatible API.
+- Scheduled invocations use the same queue, retries and failure handling as other events.
+
+**Done when:** a schedule created with `boto3` invokes its function on time, continues after a restart, and stops when deleted. What happens to runs missed while the server was down is documented and tested.
+
+### 8. Console and doc site
+
+The console is kept very simple: a few plain pages, not a copy of the AWS console.
+
+- Sign in with an access key. Every action is allowed or refused by the same policies as in the API.
+- Browse buckets, and upload, download and delete objects.
+- View users, roles and functions, and a function's recent logs.
+- View failed events and retry them.
+- HTML rendered on the server, with no JavaScript build step.
+- A static doc site, built from the Markdown docs by one command, served on the management port and linked from the console. It works without internet access.
+
+Object contents are untrusted. They are always downloaded, never displayed, so that an uploaded HTML file can't act as the person signed in. Requests that change something are protected against cross-site request forgery. Secret keys are never shown or put in a cookie.
+
+**Done when:** each task above works in a real browser. A user sees and does only what their policies allow, and is signed out when their access key is deleted. An uploaded HTML file doesn't run, and a forged cross-site request is refused. The doc site builds from a clean checkout with every page included, and the build fails on a broken internal link.
+
 ## Out of scope for v1
 
-Web console, multiple machines, multiple accounts, HTTPS, presigned URLs, bucket policies and ACLs, versioning, encryption settings, policy conditions, managed policies, function versions and layers, warm containers, and languages other than Python.
+Hosting long-running services, editing users, policies or functions in the console, dashboards and metrics, multiple machines, multiple accounts, HTTPS, presigned URLs, bucket policies and ACLs, versioning, encryption settings, policy conditions, managed policies, function versions and layers, warm containers, and languages other than Python.
 
 An unsupported operation or setting returns an error. It never silently succeeds.
 
@@ -127,4 +170,8 @@ Signature Version 4 needs the original secret key, so access keys can't be store
 
 Record each one here, with the reason, when it's made.
 
-- Docker or rootless Podman (before milestone 4). Access to the Docker socket is equivalent to root on the host.
+- Which error an upload gets when the disk is nearly full (before milestone 4). S3 has no such limit, so this will be a difference from AWS.
+- Docker or rootless Podman (before milestone 5). Access to the Docker socket is equivalent to root on the host.
+- Which AWS API to follow for schedules: EventBridge rules or EventBridge Scheduler (before milestone 7).
+- How to render HTML and test in a browser (before milestone 8). A template library would be a new runtime dependency.
+- Which tool builds the doc site (before milestone 8). It should be needed only for building, not at runtime.

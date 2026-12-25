@@ -10,8 +10,11 @@ history. Keep this file short: replace what is out of date, don't add a diary.
 | 1. Object storage | Done, reviewed and merged into `main` |
 | 2. Multipart uploads | **Next.** Not started |
 | 3. Identity | Not started |
-| 4. Functions | Not started |
-| 5. Events | Not started |
+| 4. Deployment | Not started |
+| 5. Functions | Not started |
+| 6. Events | Not started |
+| 7. Schedules | Not started |
+| 8. Console and doc site | Not started |
 
 ## Next step
 
@@ -21,6 +24,11 @@ history. Keep this file short: replace what is out of date, don't add a diary.
 
 ## Known gaps
 
+- The database has no schema version yet, so there is no safe way to change its tables. Milestone 2
+  adds one. Don't keep data you need in minicloud before then.
+- There is no safe way to back up a running server until milestone 4. Until then, stop the server
+  and copy the whole data directory. Never put an older database beside newer object files: startup
+  deletes files that the database doesn't mention.
 - Malformed HTTP requests are logged as JSON but without a request ID, which `SPEC.md` asks for.
   uvicorn rejects them before our code runs.
 - AWS says that keys such as `../up` are not valid, but not which error they get. We return
