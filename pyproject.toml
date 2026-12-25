@@ -16,6 +16,8 @@ dev = [
     "pytest",
     "pytest-timeout",
     "ruff",
+    "vulture",
+    "zizmor",
 ]
 
 [build-system]
@@ -27,13 +29,31 @@ line-length = 100
 src = ["src", "tests"]
 
 [tool.ruff.lint]
-select = ["E", "F", "I", "B", "UP", "S", "SIM", "RUF"]
+select = ["E", "F", "I", "B", "UP", "S", "SIM", "RUF", "TID"]
 
 [tool.ruff.lint.per-file-ignores]
-"tests/**" = ["S101", "S105", "S106", "S603"] # asserts, fake credentials, starting the server
+# Asserts, fake credentials, starting the server, and boto3.
+"tests/**" = ["S101", "S105", "S106", "S603", "TID251"]
+
+# Sharing code with the client would hide mistakes. test_boundaries.py checks our own packages.
+[tool.ruff.lint.flake8-tidy-imports.banned-api]
+"boto3".msg = "The server must not share code with the client."
+"botocore".msg = "The server must not share code with the client."
+"localstack".msg = "The server must not use another implementation of AWS."
+"moto".msg = "The server must not use another implementation of AWS."
 
 [tool.mypy]
 strict = true
+
+# Only src, so that code used by nothing but a test counts as unused.
+[tool.vulture]
+paths = ["src"]
+ignore_names = [
+    # Set for expat, and called by logging.
+    "buffer_text", "*Handler", "format",
+    # Parameters that an interface requires.
+    "exception", "exception_*", "resource",
+]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

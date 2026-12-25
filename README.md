@@ -104,4 +104,4 @@ for page in s3.get_paginator("list_multipart_uploads").paginate(Bucket="photos")
 
 ## Development
 
-`make check` runs the formatter, linter, type checker and all tests. The rules for contributing are in [CLAUDE.md](CLAUDE.md).
+`make check` runs the formatter, linter, type checker, other static checks and all tests. GitHub runs it on every pull request. The rules for contributing are in [CLAUDE.md](CLAUDE.md).
