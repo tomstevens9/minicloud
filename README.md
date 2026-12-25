@@ -115,4 +115,4 @@ Keys are URL-encoded in the listing because some characters can't appear in an X
 
 ## Development
 
-`make check` runs the formatter, linter, type checker and all tests. The rules for contributing are in [CLAUDE.md](CLAUDE.md).
+`make check` runs the formatter, linter, type checker, other static checks and all tests. GitHub runs it on every pull request. The rules for contributing are in [CLAUDE.md](CLAUDE.md).

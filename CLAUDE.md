@@ -7,7 +7,7 @@ AWS-compatible object storage, identity and functions in Python. `SPEC.md` defin
 ## Commands
 
 - `make setup`: install dependencies
-- `make check`: formatting, lint, types and all tests
+- `make check`: formatting, lint, types, dead code, GitHub workflows and all tests
 - `make fix`: apply formatting and safe lint fixes
 - `make acceptance`: only the `boto3` tests
 - `uv run pytest path/to/test.py -k name`: one test
@@ -16,7 +16,7 @@ Work is finished only when `make check` passes. If it can't pass, say so and sho
 
 ## Rules
 
-- `tests/acceptance/` is the contract. Once a human has approved a test there, don't edit, skip or weaken it. If one looks wrong, stop and explain why, citing AWS's documentation.
+- `tests/acceptance/` is the contract. Once a human has approved a test there, don't edit, skip or weaken it. If one looks wrong, stop and explain why, citing AWS's documentation. Change files there only with the Edit and Write tools, because a hook asks the user first.
 - Acceptance tests use real `boto3` clients against a real running server. No mocks, and no special client settings to work around our bugs.
 - Don't use `botocore`, `moto`, LocalStack or similar in `src/`. Sharing code with the client would hide mistakes.
 - Check AWS's documentation for API behaviour instead of relying on memory.
