@@ -113,12 +113,14 @@ def arn(bucket: str, key: str = "") -> str:
     return f"arn:aws:s3:::{path or '*'}"
 
 
-def check_checksum_headers(call: Call) -> None:
-    """Refuse checksums that would otherwise be ignored, before reading the body."""
+def check_body_headers(call: Call) -> None:
+    """Refuse checksums and encodings that would otherwise be ignored, before reading the body."""
     sha256 = call.header("x-amz-content-sha256")
     if sha256 is None:
         raise S3Error("InvalidRequest", "Missing required header: x-amz-content-sha256")
-    if sha256.startswith("STREAMING-"):
+    # Either header can say that the body has chunk headers mixed in with the data.
+    encoding = call.header("content-encoding") or ""
+    if sha256.startswith("STREAMING-") or "aws-chunked" in encoding.lower():
         raise S3Error("NotImplemented", "Chunked uploads are not implemented.")
     if sha256 != UNSIGNED_PAYLOAD and not re.fullmatch(r"[0-9a-f]{64}", sha256):
         raise S3Error("InvalidArgument", "x-amz-content-sha256 is not valid.")

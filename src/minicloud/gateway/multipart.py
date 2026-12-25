@@ -3,6 +3,8 @@
 https://docs.aws.amazon.com/AmazonS3/latest/userguide/mpuoverview.html
 """
 
+from urllib.parse import quote
+
 from starlette.concurrency import run_in_threadpool
 from starlette.responses import Response
 
@@ -103,7 +105,9 @@ async def complete_multipart_upload(call: Call) -> Response:
     info = await run_in_threadpool(
         call.storage.complete_upload, call.bucket, call.key, call.query["uploadId"], parts
     )
-    content = [*_target(call), ("ETag", f'"{info.etag}"')]
+    # Encoded as in a URL, so XML can hold it whatever the key is.
+    location = f"/{call.bucket}/{quote(call.key)}"
+    content = [("Location", location), *_target(call), ("ETag", f'"{info.etag}"')]
     if info.crc32 is not None:
         content += [("ChecksumCRC32", info.crc32), ("ChecksumType", "COMPOSITE")]
     return xml_response("CompleteMultipartUploadResult", content)

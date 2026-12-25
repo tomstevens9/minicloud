@@ -93,14 +93,25 @@ If a client stops partway through a large upload, the parts it sent stay on disk
 
 ```python
 from datetime import UTC, datetime, timedelta
+from urllib.parse import unquote
 
-for page in s3.get_paginator("list_multipart_uploads").paginate(Bucket="photos"):
+position = {}
+while True:
+    page = s3.list_multipart_uploads(Bucket="photos", EncodingType="url", **position)
     for upload in page.get("Uploads", []):
         if datetime.now(UTC) - upload["Initiated"] > timedelta(days=1):
             s3.abort_multipart_upload(
-                Bucket="photos", Key=upload["Key"], UploadId=upload["UploadId"]
+                Bucket="photos", Key=unquote(upload["Key"]), UploadId=upload["UploadId"]
             )
+    if not page["IsTruncated"]:
+        break
+    position = {
+        "KeyMarker": unquote(page["NextKeyMarker"]),
+        "UploadIdMarker": page["NextUploadIdMarker"],
+    }
 ```
+
+Keys are URL-encoded in the listing because some characters can't appear in an XML response. `boto3`'s paginator doesn't decode them for this operation, so the loop does it.
 
 ## Development
 

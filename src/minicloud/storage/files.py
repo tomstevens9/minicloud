@@ -157,10 +157,11 @@ class ObjectReader:
     def seek(self, position: int) -> None:
         """Move to a position, counted from the start."""
         self._next = 0
+        # Skip the files before it without opening them, because there can be thousands.
+        while self._next < len(self._files) - 1 and position >= self._files[self._next][1]:
+            position -= self._files[self._next][1]
+            self._next += 1
         self._open_next()
-        while position >= self._remaining and self._next < len(self._files):
-            position -= self._remaining
-            self._open_next()
         if self._file is not None:
             self._file.seek(position)
             self._remaining = max(0, self._remaining - position)

@@ -36,12 +36,9 @@ async def put_object(call: Call) -> Response:
 
 
 def object_properties(call: Call, *, keep_crc32: bool) -> ObjectProperties:
-    encoding = call.header("content-encoding")
-    if encoding is not None and "aws-chunked" in encoding.lower():
-        raise S3Error("NotImplemented", "Chunked uploads are not implemented.")
     return ObjectProperties(
         content_type=call.header("content-type") or _DEFAULT_CONTENT_TYPE,
-        content_encoding=encoding,
+        content_encoding=call.header("content-encoding"),
         metadata={
             name.removeprefix(_METADATA_PREFIX): call.header(name) or ""
             for name in call.request.headers

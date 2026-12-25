@@ -258,6 +258,19 @@ def test_reading_across_parts_from_any_position(storage: Storage, last: bytes) -
             assert reader.read() == whole[position:]
 
 
+def test_seeking_opens_only_the_part_it_needs(storage: Storage, tmp_path: Path) -> None:
+    put_in_parts(storage, [b"a" * MIN_PART, b"b" * MIN_PART, b"end"])
+    # Opening either of the others would fail.
+    for path in stored_files(tmp_path):
+        if path.stat().st_size == MIN_PART:
+            path.unlink()
+
+    _, reader = storage.open_object("bucket", "key")
+    with reader:
+        reader.seek(2 * MIN_PART + 1)
+        assert reader.read() == b"nd"
+
+
 @pytest.mark.parametrize("change", ["delete", "replace"])
 def test_parts_being_read_are_kept_until_the_last_reader_closes(
     storage: Storage, tmp_path: Path, change: str
