@@ -10,6 +10,9 @@ Environment variables keep the secret out of the process list. MINICLOUD_REGION 
 replaces the default region.
 """
 
+from __future__ import annotations
+
+import json
 import os
 import shutil
 import signal
@@ -26,6 +29,7 @@ from types import MappingProxyType
 
 import boto3
 import pytest
+from mypy_boto3_iam import IAMClient
 from mypy_boto3_s3 import S3Client
 
 HOST = "127.0.0.1"
@@ -63,9 +67,60 @@ class Server:
             aws_secret_access_key=secret_access_key,
         )
 
+    def iam(
+        self,
+        *,
+        region: str = REGION,
+        access_key_id: str = ADMIN_ACCESS_KEY_ID,
+        secret_access_key: str = ADMIN_SECRET_ACCESS_KEY,
+    ) -> IAMClient:
+        """The same as client(), but for IAM."""
+        return boto3.client(
+            "iam",
+            endpoint_url=self.endpoint_url,
+            region_name=region,
+            aws_access_key_id=access_key_id,
+            aws_secret_access_key=secret_access_key,
+        )
+
+    def create_user(self, name: str | None = None) -> User:
+        """A new user with one access key and no permissions."""
+        admin = self.iam()
+        name = name or f"user-{uuid.uuid4().hex}"
+        admin.create_user(UserName=name)
+        key = admin.create_access_key(UserName=name)["AccessKey"]
+        return User(self, name, key["AccessKeyId"], key["SecretAccessKey"])
+
     def kill(self) -> None:
         """Stop the server at once, with no chance to clean up."""
         os.kill(self.process_id, signal.SIGKILL)
+
+
+@dataclass(frozen=True)
+class User:
+    """An IAM user, with an access key of its own."""
+
+    server: Server
+    name: str
+    access_key_id: str
+    secret_access_key: str
+
+    def s3(self) -> S3Client:
+        return self.server.client(
+            access_key_id=self.access_key_id, secret_access_key=self.secret_access_key
+        )
+
+    def iam(self) -> IAMClient:
+        return self.server.iam(
+            access_key_id=self.access_key_id, secret_access_key=self.secret_access_key
+        )
+
+    def set_policy(self, *statements: Mapping[str, object], name: str = "policy") -> None:
+        """Create or replace one of the user's inline policies."""
+        document = {"Version": "2012-10-17", "Statement": statements}
+        self.server.iam().put_user_policy(
+            UserName=self.name, PolicyName=name, PolicyDocument=json.dumps(document)
+        )
 
 
 @dataclass(frozen=True)
@@ -166,6 +221,18 @@ def s3(server: Server) -> S3Client:
         aws_access_key_id=ADMIN_ACCESS_KEY_ID,
         aws_secret_access_key=ADMIN_SECRET_ACCESS_KEY,
     )
+
+
+@pytest.fixture(scope="session")
+def iam(server: Server) -> IAMClient:
+    """A boto3 client for IAM, signed in as the admin."""
+    return server.iam()
+
+
+@pytest.fixture
+def user(server: Server) -> User:
+    """A new user with one access key and no permissions."""
+    return server.create_user()
 
 
 @pytest.fixture
