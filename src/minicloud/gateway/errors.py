@@ -20,6 +20,8 @@ _S3_ERRORS = {
         400,
         "Your proposed upload is smaller than the minimum allowed object size.",
     ),
+    # Not one of AWS's. See "Decisions made" in SPEC.md.
+    "InsufficientStorage": (507, "There is not enough free disk space for the upload."),
     "InternalError": (500, "We encountered an internal error. Please try again."),
     "InvalidAccessKeyId": (
         403,

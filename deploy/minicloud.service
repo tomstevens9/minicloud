@@ -1,0 +1,32 @@
+# See docs/operations.md for how to install this.
+
+[Unit]
+Description=Mini cloud
+Wants=network-online.target
+After=network-online.target
+# Keep trying, however often it fails.
+StartLimitIntervalSec=0
+
+[Service]
+User=minicloud
+# Extra command line options. The file below can replace this.
+Environment=MINICLOUD_OPTIONS=
+EnvironmentFile=/etc/minicloud/minicloud.env
+ExecStart=/opt/minicloud/.venv/bin/python -m minicloud --data-dir /var/lib/minicloud $MINICLOUD_OPTIONS
+Restart=always
+RestartSec=2
+# The server gives requests 5 seconds to finish.
+TimeoutStopSec=30
+
+# The only directory that the server may write to.
+StateDirectory=minicloud
+StateDirectoryMode=0700
+UMask=0077
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+
+[Install]
+WantedBy=multi-user.target

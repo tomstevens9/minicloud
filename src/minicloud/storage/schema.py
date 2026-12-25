@@ -85,4 +85,7 @@ STEPS = [
     # here, but servers from milestone 2 look only at this version. They must refuse the data,
     # because they would ignore its users.
     "",
+    # Milestone 4 can back up a running server, which waits to remove files until the backup is
+    # done. A server from milestone 3 would not wait, so it must refuse the data.
+    "",
 ]

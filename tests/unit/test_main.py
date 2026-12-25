@@ -1,5 +1,6 @@
 """The server as a process, for what the acceptance tests don't cover."""
 
+import itertools
 import json
 import os
 import socket
@@ -9,13 +10,25 @@ import sys
 import time
 from pathlib import Path
 
+import pytest
+
 
 def test_files_are_private_and_every_log_line_is_structured(tmp_path: Path) -> None:
     with socket.socket() as unused:
         unused.bind(("127.0.0.1", 0))
         port = unused.getsockname()[1]
     process = subprocess.Popen(
-        [sys.executable, "-m", "minicloud", "--data-dir", tmp_path / "data", "--port", str(port)],
+        [
+            sys.executable,
+            "-m",
+            "minicloud",
+            "--data-dir",
+            tmp_path / "data",
+            "--port",
+            str(port),
+            "--management-port",
+            "0",
+        ],
         env=os.environ
         | {
             "MINICLOUD_ADMIN_ACCESS_KEY_ID": "admin",
@@ -58,3 +71,49 @@ def _send(port: int, data: bytes) -> bytes:
     with connection:
         connection.sendall(data)
         return connection.recv(1000)
+
+
+def test_server_refuses_data_from_an_interrupted_restore(tmp_path: Path) -> None:
+    (tmp_path / "unfinished-restore").mkdir()
+
+    result = subprocess.run(
+        [sys.executable, "-m", "minicloud", "--data-dir", tmp_path],
+        env=os.environ
+        | {
+            "MINICLOUD_ADMIN_ACCESS_KEY_ID": "admin",
+            "MINICLOUD_ADMIN_SECRET_ACCESS_KEY": "secret",
+        },
+        capture_output=True,
+        text=True,
+        timeout=10,
+    )
+
+    assert result.returncode == 1
+    assert "interrupted" in result.stderr
+    assert [path.name for path in tmp_path.iterdir()] == ["unfinished-restore"]
+
+
+@pytest.mark.parametrize("option", ["--port", "--management-port"])
+def test_port_in_use_is_explained_in_one_line(tmp_path: Path, option: str) -> None:
+    ports = {"--port": "0", "--management-port": "0"}
+    with socket.create_server(("127.0.0.1", 0)) as other:
+        ports[option] = str(other.getsockname()[1])
+        result = subprocess.run(
+            [
+                *(sys.executable, "-m", "minicloud", "--data-dir", tmp_path / "data"),
+                *itertools.chain(*ports.items()),
+            ],
+            env=os.environ
+            | {
+                "MINICLOUD_ADMIN_ACCESS_KEY_ID": "admin",
+                "MINICLOUD_ADMIN_SECRET_ACCESS_KEY": "secret",
+            },
+            capture_output=True,
+            text=True,
+            timeout=10,
+        )
+
+    assert result.returncode == 1
+    [line] = (result.stdout + result.stderr).splitlines()
+    assert line.startswith("minicloud: can't listen on port")
+    assert "already in use" in line.lower()

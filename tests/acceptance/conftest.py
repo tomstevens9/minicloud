@@ -3,7 +3,7 @@
 The server is launched the way a user would launch it, so this file defines the command line
 the implementation has to provide:
 
-    python -m minicloud --data-dir DIR --port PORT
+    python -m minicloud --data-dir DIR --port PORT --management-port PORT [--min-free-mib MIB]
 
 The admin key comes from MINICLOUD_ADMIN_ACCESS_KEY_ID and MINICLOUD_ADMIN_SECRET_ACCESS_KEY.
 Environment variables keep the secret out of the process list. MINICLOUD_REGION optionally
@@ -21,7 +21,7 @@ import subprocess
 import sys
 import time
 import uuid
-from collections.abc import Iterator, Mapping
+from collections.abc import Iterator, Mapping, Sequence
 from contextlib import AbstractContextManager, contextmanager
 from dataclasses import dataclass
 from pathlib import Path
@@ -45,6 +45,7 @@ STOP_TIMEOUT_SECONDS = 10
 @dataclass(frozen=True)
 class Server:
     endpoint_url: str
+    management_url: str
     process_id: int
     data_dir: Path
     log_path: Path
@@ -130,17 +131,24 @@ class Installation:
     data_dir: Path
     log_path: Path
 
-    def run(self, *, region: str | None = None) -> AbstractContextManager[Server]:
-        """Start a server on this data directory, and stop it when the block ends."""
+    def run(
+        self, *, region: str | None = None, min_free_mib: int | None = None
+    ) -> AbstractContextManager[Server]:
+        """Start a server on this data directory, and stop it when the block ends.
+
+        It refuses uploads that would leave less than `min_free_mib` free on the disk.
+        """
         settings = {} if region is None else {"MINICLOUD_REGION": region}
-        return _run_server(self.data_dir, self.log_path, settings)
+        arguments = [] if min_free_mib is None else ["--min-free-mib", str(min_free_mib)]
+        return _run_server(self.data_dir, self.log_path, settings, arguments)
 
 
-def _free_port() -> int:
-    with socket.socket() as sock:
-        sock.bind((HOST, 0))
-        port: int = sock.getsockname()[1]
-        return port
+def _free_ports() -> tuple[int, int]:
+    # Both are held at once, so that they are different.
+    with socket.socket() as first, socket.socket() as second:
+        first.bind((HOST, 0))
+        second.bind((HOST, 0))
+        return first.getsockname()[1], second.getsockname()[1]
 
 
 def _wait_until_listening(process: subprocess.Popen[bytes], port: int, log_path: Path) -> None:
@@ -166,10 +174,14 @@ def _wait_until_listening(process: subprocess.Popen[bytes], port: int, log_path:
 
 @contextmanager
 def _run_server(
-    data_dir: Path, log_path: Path, settings: Mapping[str, str] = MappingProxyType({})
+    data_dir: Path,
+    log_path: Path,
+    settings: Mapping[str, str] = MappingProxyType({}),
+    arguments: Sequence[str] = (),
 ) -> Iterator[Server]:
-    port = _free_port()
-    command = [sys.executable, "-m", "minicloud", "--data-dir", str(data_dir), "--port", str(port)]
+    port, management_port = _free_ports()
+    command = [sys.executable, "-m", "minicloud", "--data-dir", str(data_dir)]
+    command += ["--port", str(port), "--management-port", str(management_port), *arguments]
     env = os.environ | {
         "MINICLOUD_ADMIN_ACCESS_KEY_ID": ADMIN_ACCESS_KEY_ID,
         "MINICLOUD_ADMIN_SECRET_ACCESS_KEY": ADMIN_SECRET_ACCESS_KEY,
@@ -179,7 +191,14 @@ def _run_server(
         process = subprocess.Popen(command, env=env, stdout=log, stderr=subprocess.STDOUT)
     try:
         _wait_until_listening(process, port, log_path)
-        yield Server(f"http://{HOST}:{port}", process.pid, data_dir, log_path)
+        _wait_until_listening(process, management_port, log_path)
+        yield Server(
+            f"http://{HOST}:{port}",
+            f"http://{HOST}:{management_port}",
+            process.pid,
+            data_dir,
+            log_path,
+        )
     finally:
         process.terminate()
         try:

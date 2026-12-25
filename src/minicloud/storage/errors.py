@@ -41,6 +41,10 @@ class PartTooSmall(StorageError):
     pass
 
 
+class InsufficientStorage(StorageError):
+    """The disk is nearly full."""
+
+
 class InvalidKey(StorageError):
     pass
 

@@ -22,6 +22,7 @@ from minicloud.identity.errors import (
     LimitExceeded,
 )
 from minicloud.identity.models import AccessKey, AccessKeyInfo, Entity, Kind, Page
+from minicloud.identity.snapshot import DATABASE
 
 # https://docs.aws.amazon.com/IAM/latest/UserGuide/reference_iam-quotas.html
 _NAME = re.compile(r"[A-Za-z0-9_+=,.@-]+")
@@ -47,10 +48,14 @@ class Identity:
     def __init__(self, admin: AccessKey, directory: Path) -> None:
         self._admin = admin
         directory.mkdir(parents=True, exist_ok=True)
-        self._database = Database(directory / "metadata.sqlite3", schema.STEPS)
+        self._database = Database(directory / DATABASE, schema.STEPS)
 
     def close(self) -> None:
         self._database.close()
+
+    def check(self) -> None:
+        """Raise an exception unless this component can work."""
+        self._database.check()
 
     # Decisions
 
