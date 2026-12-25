@@ -3,7 +3,10 @@ name = "minicloud"
 version = "0.1.0"
 description = "A small AWS-compatible cloud: object storage, identity and functions"
 requires-python = ">=3.12"
-dependencies = []
+dependencies = [
+    "starlette>=1.11.2",
+    "uvicorn>=0.58.0",
+]
 
 [dependency-groups]
 dev = [
@@ -27,7 +30,7 @@ src = ["src", "tests"]
 select = ["E", "F", "I", "B", "UP", "S", "SIM", "RUF"]
 
 [tool.ruff.lint.per-file-ignores]
-"tests/**" = ["S101", "S105", "S106"] # asserts and fake credentials
+"tests/**" = ["S101", "S105", "S106", "S603"] # asserts, fake credentials, starting the server
 
 [tool.mypy]
 strict = true

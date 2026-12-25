@@ -1,0 +1,224 @@
+"""The storage component on its own, for cases that are hard to reach through HTTP."""
+
+import itertools
+import os
+import resource
+import threading
+from collections.abc import Iterator
+from contextlib import contextmanager
+from pathlib import Path
+
+import pytest
+
+from minicloud.storage import (
+    BucketNotFound,
+    DataDirectoryInUse,
+    ObjectInfo,
+    ObjectProperties,
+    Storage,
+)
+
+PROPERTIES = ObjectProperties("text/plain")
+
+
+@pytest.fixture
+def storage(tmp_path: Path) -> Iterator[Storage]:
+    storage = Storage(tmp_path)
+    storage.create_bucket("bucket")
+    yield storage
+    storage.close()
+
+
+def put(storage: Storage, key: str, body: bytes = b"") -> None:
+    with storage.create_upload("bucket", key, PROPERTIES) as upload:
+        upload.write(body)
+        upload.commit()
+
+
+def read(storage: Storage, key: str) -> bytes:
+    _, file = storage.open_object("bucket", key)
+    with file:
+        return file.read()
+
+
+@contextmanager
+def largest_file(size: int) -> Iterator[None]:
+    """Like a full disk, makes writing out buffered data fail each time it is tried."""
+    before = resource.getrlimit(resource.RLIMIT_FSIZE)
+    resource.setrlimit(resource.RLIMIT_FSIZE, (size, before[1]))
+    try:
+        yield
+    finally:
+        resource.setrlimit(resource.RLIMIT_FSIZE, before)
+
+
+def stored_files(directory: Path) -> list[Path]:
+    return list((directory / "objects").iterdir())
+
+
+def expected_listing(keys: set[str], prefix: str, delimiter: str, after: str) -> list[str]:
+    """The definition of a listing, written the slow and obvious way."""
+    names = set()
+    for key in keys:
+        if key.startswith(prefix):
+            rest = key.removeprefix(prefix)
+            grouped = delimiter and delimiter in rest
+            names.add(prefix + rest.split(delimiter)[0] + delimiter if grouped else key)
+    return sorted((name for name in names if name > after), key=str.encode)
+
+
+def strings(alphabet: str, longest: int) -> list[str]:
+    """Every string up to a length, including the empty one."""
+    return [
+        "".join(letters)
+        for length in range(longest + 1)
+        for letters in itertools.product(alphabet, repeat=length)
+    ]
+
+
+@pytest.mark.parametrize("delimiter", ["", "/", "b", "/a"])
+def test_listing_matches_its_definition(storage: Storage, delimiter: str) -> None:
+    # Leaving some keys out makes gaps, so that `after` and `prefix` are not always real keys.
+    keys = set(strings("ab/", 4)[1::3])
+    for key in keys:
+        put(storage, key)
+
+    for prefix, after, limit in itertools.product(strings("ab/", 2), strings("ab/", 3), (1, 4)):
+        listing = storage.list_objects(
+            "bucket", prefix=prefix, delimiter=delimiter, after=after, limit=limit
+        )
+        names = [entry.key if isinstance(entry, ObjectInfo) else entry for entry in listing.entries]
+        expected = expected_listing(keys, prefix, delimiter, after)
+
+        assert names == expected[:limit]
+        assert listing.truncated == (len(expected) > limit)
+
+
+def test_replaced_deleted_and_abandoned_files_are_removed(storage: Storage, tmp_path: Path) -> None:
+    put(storage, "key", b"first")
+    put(storage, "key", b"second")
+    assert len(stored_files(tmp_path)) == 1
+
+    with storage.create_upload("bucket", "key", PROPERTIES) as upload:
+        upload.write(b"abandoned")
+    assert len(stored_files(tmp_path)) == 1
+
+    storage.delete_objects("bucket", ["key"])
+    assert stored_files(tmp_path) == []
+
+
+def test_failing_to_remove_an_old_file_does_not_affect_the_new_one(
+    storage: Storage, tmp_path: Path
+) -> None:
+    put(storage, "key", b"first")
+    [old_file] = stored_files(tmp_path)
+    # A directory can't be unlinked, so this makes the removal fail.
+    old_file.unlink()
+    old_file.mkdir()
+
+    put(storage, "key", b"second")
+
+    assert read(storage, "key") == b"second"
+
+
+def test_failing_to_remove_a_file_does_not_fail_a_delete_or_a_restart(tmp_path: Path) -> None:
+    first = Storage(tmp_path)
+    first.create_bucket("bucket")
+    put(first, "key", b"body")
+    [file] = stored_files(tmp_path)
+    file.unlink()
+    file.mkdir()
+
+    first.delete_objects("bucket", ["key"])
+    first.close()
+
+    second = Storage(tmp_path)
+    assert second.list_objects("bucket", limit=1).entries == []
+    second.close()
+
+
+def test_upload_that_no_longer_fits_on_disk_leaves_no_file(
+    storage: Storage, tmp_path: Path
+) -> None:
+    with (
+        pytest.raises(OSError, match="File too large"),
+        largest_file(10),
+        storage.create_upload("bucket", "key", PROPERTIES) as upload,
+    ):
+        upload.write(b"x" * 100)
+        upload.commit()
+
+    assert stored_files(tmp_path) == []
+
+
+def test_leaving_an_upload_while_it_is_being_committed(
+    storage: Storage, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """When the server is stopped, the request is cancelled but its thread carries on."""
+    put(storage, "key", b"first")
+    flushing, may_finish = threading.Event(), threading.Event()
+    flush = os.fsync
+
+    def slow_flush(descriptor: int) -> None:
+        flush(descriptor)
+        flushing.set()
+        may_finish.wait(10)
+
+    upload = storage.create_upload("bucket", "key", PROPERTIES)
+    upload.write(b"second")
+    monkeypatch.setattr(os, "fsync", slow_flush)
+    committing = threading.Thread(target=upload.commit)
+    leaving = threading.Thread(target=upload.__exit__, args=(None, None, None))
+    committing.start()
+    assert flushing.wait(10)
+    leaving.start()
+    # Long enough for a mistaken cleanup to happen. The correct one waits for the commit.
+    leaving.join(0.2)
+    may_finish.set()
+    committing.join(10)
+    leaving.join(10)
+
+    assert read(storage, "key") == b"second"
+
+
+def test_open_object_stays_readable_after_it_is_deleted(storage: Storage) -> None:
+    put(storage, "key", b"body")
+
+    _, file = storage.open_object("bucket", "key")
+    with file:
+        storage.delete_objects("bucket", ["key"])
+
+        assert file.read() == b"body"
+
+
+def test_bucket_deleted_during_an_upload(storage: Storage, tmp_path: Path) -> None:
+    with (
+        pytest.raises(BucketNotFound),
+        storage.create_upload("bucket", "key", PROPERTIES) as upload,
+    ):
+        storage.delete_bucket("bucket")
+        upload.commit()
+
+    assert stored_files(tmp_path) == []
+
+
+def test_files_left_by_a_crash_are_removed_at_startup(tmp_path: Path) -> None:
+    first = Storage(tmp_path)
+    first.create_bucket("bucket")
+    put(first, "key", b"body")
+    (tmp_path / "objects" / "leftover").write_bytes(b"partial")
+    first.close()
+
+    second = Storage(tmp_path)
+
+    assert len(stored_files(tmp_path)) == 1
+    _, file = second.open_object("bucket", "key")
+    with file:
+        assert file.read() == b"body"
+    second.close()
+
+
+def test_two_servers_cannot_share_a_data_directory(storage: Storage, tmp_path: Path) -> None:
+    """The second would remove the files of the first one's unfinished uploads."""
+    with pytest.raises(DataDirectoryInUse):
+        Storage(tmp_path)
