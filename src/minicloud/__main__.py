@@ -9,7 +9,7 @@ from minicloud.gateway import Gateway
 from minicloud.identity import AccessKey, Identity
 from minicloud.logs import configure_logging
 from minicloud.settings import SettingsError, load_settings
-from minicloud.storage import DataDirectoryInUse, Storage
+from minicloud.storage import DataDirectoryInUse, NewerDataDirectory, Storage
 
 
 def main() -> None:
@@ -25,6 +25,8 @@ def main() -> None:
         storage = Storage(settings.data_dir / "storage")
     except DataDirectoryInUse:
         sys.exit(f"minicloud: another server is already using {settings.data_dir}")
+    except NewerDataDirectory:
+        sys.exit(f"minicloud: {settings.data_dir} was written by a newer version of minicloud")
 
     admin = AccessKey(settings.admin_access_key_id, settings.admin_secret_access_key)
     uvicorn.run(

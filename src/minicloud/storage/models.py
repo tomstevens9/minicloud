@@ -26,8 +26,10 @@ class ObjectProperties:
 class ObjectInfo:
     key: str
     size: int
-    md5: str
+    etag: str
+    """The MD5 or, after a multipart upload, a hash of the parts' MD5s and the number of parts."""
     crc32: str | None
+    """After a multipart upload, a checksum of the parts' checksums and the number of parts."""
     content_type: str
     content_encoding: str | None
     metadata: Mapping[str, str]
@@ -48,3 +50,44 @@ class Listing:
     entries: list[ObjectInfo | str]
     """Objects and, as strings, the common prefixes that stand for groups of them. In order."""
     truncated: bool
+
+
+@dataclass(frozen=True)
+class MultipartUpload:
+    """An upload that has been started, and not completed or aborted."""
+
+    key: str
+    id: str
+    keep_crc32: bool
+    started_at: datetime
+
+
+@dataclass(frozen=True)
+class UploadListing:
+    uploads: list[MultipartUpload]
+    truncated: bool
+
+
+@dataclass(frozen=True)
+class Part:
+    number: int
+    size: int
+    md5: str
+    crc32: str
+    modified_at: datetime
+
+
+@dataclass(frozen=True)
+class PartListing:
+    upload: MultipartUpload
+    parts: list[Part]
+    truncated: bool
+
+
+@dataclass(frozen=True)
+class CompletedPart:
+    """What a client says about a part when it completes an upload."""
+
+    number: int
+    md5: str
+    crc32: str | None = None

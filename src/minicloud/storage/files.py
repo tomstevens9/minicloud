@@ -1,0 +1,218 @@
+"""The files that hold the contents of objects and parts. Their names are random."""
+
+import base64
+import hashlib
+import json
+import logging
+import os
+import threading
+import uuid
+import zlib
+from collections import Counter
+from collections.abc import Callable, Iterable, Sequence
+from contextlib import suppress
+from pathlib import Path
+from types import TracebackType
+from typing import BinaryIO, Self
+
+from minicloud.storage.models import Digests
+
+_log = logging.getLogger("minicloud.storage")
+
+_CHUNK = 1024 * 1024
+
+
+class Files:
+    """A directory of files. One that is being read is only removed once it is closed."""
+
+    def __init__(self, directory: Path) -> None:
+        directory.mkdir(exist_ok=True)
+        self._directory = directory
+        # Protects the two below. It is never held while waiting for the disk.
+        self._lock = threading.Lock()
+        self._readers: Counter[str] = Counter()
+        self._unwanted: set[str] = set()
+
+    def create(self, record: Callable[[str, int, Digests], None]) -> "Upload":
+        """Start writing a file. `record` gets its name, size and checksums when it is complete."""
+        return Upload(self._directory / uuid.uuid4().hex, record)
+
+    def open(self, files: Sequence[tuple[str, int]]) -> "ObjectReader":
+        """Read files, given by name and size, as if they were one.
+
+        The caller must make sure that they are not removed before this returns.
+        """
+        names = [name for name, _ in files]
+        with self._lock:
+            self._readers.update(names)
+        return ObjectReader(
+            [(self._directory / name, size) for name, size in files], lambda: self._release(names)
+        )
+
+    def remove(self, names: Iterable[str]) -> None:
+        """Remove files that nothing refers to any more."""
+        unwanted = set(names)
+        with self._lock:
+            in_use = {name for name in unwanted if self._readers[name]}
+            self._unwanted |= in_use
+        for name in unwanted - in_use:
+            _remove_file(self._directory / name)
+
+    def remove_all_except(self, known: set[str]) -> None:
+        for path in self._directory.iterdir():
+            if path.name not in known:
+                _remove_file(path)
+
+    def _release(self, names: list[str]) -> None:
+        with self._lock:
+            self._readers.subtract(names)
+            finished = {name for name in names if not self._readers[name]}
+            for name in finished:
+                del self._readers[name]
+            unwanted = finished & self._unwanted
+            self._unwanted -= unwanted
+        for name in unwanted:
+            _remove_file(self._directory / name)
+
+
+class Upload:
+    """A file being written. Leaving the `with` block without committing discards it.
+
+    If a request is cancelled, the block may be left while another thread is still in commit().
+    """
+
+    def __init__(self, path: Path, record: Callable[[str, int, Digests], None]) -> None:
+        self._path = path
+        self._record = record
+        self._file = path.open("xb")
+        self._size = 0
+        self._md5 = hashlib.md5(usedforsecurity=False)
+        self._sha256 = hashlib.sha256()
+        self._crc32 = 0
+        self._committed = False
+        # Held while committing or discarding, so that they can't both happen.
+        self._finishing = threading.Lock()
+
+    def __enter__(self) -> Self:
+        return self
+
+    def __exit__(
+        self,
+        exception_type: type[BaseException] | None,
+        exception: BaseException | None,
+        exception_traceback: TracebackType | None,
+    ) -> None:
+        with self._finishing:
+            if self._committed:
+                return
+            # Closing writes out any buffered data, which fails if the disk is full.
+            with suppress(OSError):
+                self._file.close()
+            _remove_file(self._path)
+
+    def write(self, data: bytes | bytearray) -> None:
+        self._file.write(data)
+        self._size += len(data)
+        self._md5.update(data)
+        self._sha256.update(data)
+        self._crc32 = zlib.crc32(data, self._crc32)
+
+    def digests(self) -> Digests:
+        """Checksums of everything written so far."""
+        return Digests(
+            md5=self._md5.hexdigest(),
+            sha256=self._sha256.hexdigest(),
+            crc32=encode_crc32(self._crc32),
+        )
+
+    def commit(self) -> None:
+        """Record the file, once it is safely on disk."""
+        with self._finishing:
+            # This fails if the upload has already been discarded, because the file is closed.
+            self._file.flush()
+            os.fsync(self._file.fileno())
+            self._file.close()
+            _flush_directory(self._path.parent)
+            self._record(self._path.name, self._size, self.digests())
+            self._committed = True
+
+
+class ObjectReader:
+    """Reads several files as if they were one, with only one of them open at a time."""
+
+    def __init__(self, files: list[tuple[Path, int]], release: Callable[[], None]) -> None:
+        self._files = files
+        self._release: Callable[[], None] | None = release
+        self._file: BinaryIO | None = None
+        self._next = 0
+        # What is left of the open file.
+        self._remaining = 0
+
+    def __enter__(self) -> Self:
+        return self
+
+    def __exit__(self, *_: object) -> None:
+        self.close()
+
+    def seek(self, position: int) -> None:
+        """Move to a position, counted from the start."""
+        self._next = 0
+        self._open_next()
+        while position >= self._remaining and self._next < len(self._files):
+            position -= self._remaining
+            self._open_next()
+        if self._file is not None:
+            self._file.seek(position)
+            self._remaining = max(0, self._remaining - position)
+
+    def read(self, size: int = -1) -> bytes:
+        """Return up to `size` bytes, and none only at the end. By default, return everything."""
+        if size < 0:
+            return b"".join(iter(lambda: self.read(_CHUNK), b""))
+        while not self._remaining and self._next < len(self._files):
+            self._open_next()
+        wanted = min(size, self._remaining)
+        if self._file is None or not wanted:
+            return b""
+        data = self._file.read(wanted)
+        if not data:
+            raise OSError("An object's file is shorter than its recorded size.")
+        self._remaining -= len(data)
+        return data
+
+    def close(self) -> None:
+        if self._file is not None:
+            self._file.close()
+            self._file = None
+        if self._release is not None:
+            release, self._release = self._release, None
+            release()
+
+    def _open_next(self) -> None:
+        if self._file is not None:
+            self._file.close()
+            self._file = None
+        path, self._remaining = self._files[self._next]
+        self._file = path.open("rb")
+        self._next += 1
+
+
+def encode_crc32(value: int) -> str:
+    return base64.b64encode(value.to_bytes(4, "big")).decode()
+
+
+def _remove_file(path: Path) -> None:
+    """Remove a file that nothing uses. If that fails, the next start tries again."""
+    try:
+        path.unlink(missing_ok=True)
+    except OSError as error:
+        _log.warning(json.dumps({"warning": "could not remove a file", "error": str(error)}))
+
+
+def _flush_directory(path: Path) -> None:
+    """Make sure that new files in a directory are still there after a power cut."""
+    descriptor = os.open(path, os.O_RDONLY)
+    try:
+        os.fsync(descriptor)
+    finally:
+        os.close(descriptor)

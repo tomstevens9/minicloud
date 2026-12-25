@@ -8,7 +8,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from urllib.parse import unquote_to_bytes
 
-from minicloud.gateway import buckets, bulk_delete, listing, objects
+from minicloud.gateway import buckets, bulk_delete, listing, multipart, objects
 from minicloud.gateway.call import Call, Operation, check_checksum_headers
 from minicloud.gateway.errors import S3Error
 
@@ -51,20 +51,57 @@ _DELETE_OBJECTS = Operation(
     headers=frozenset({"x-amz-checksum-crc32", "x-amz-sdk-checksum-algorithm"}),
     checks_each_object=True,
 )
+_LIST_UPLOADS = Operation(
+    "s3:ListBucketMultipartUploads",
+    multipart.list_multipart_uploads,
+    query=frozenset(
+        {"uploads", "prefix", "max-uploads", "encoding-type", "key-marker", "upload-id-marker"}
+    ),
+)
+_BODY_CHECKSUMS = frozenset({"x-amz-checksum-crc32", "x-amz-sdk-checksum-algorithm"})
 _OBJECT_OPERATIONS = {
     "PUT": Operation(
         "s3:PutObject",
         objects.put_object,
-        headers=frozenset({"x-amz-checksum-crc32", "x-amz-sdk-checksum-algorithm"}),
+        headers=_BODY_CHECKSUMS,
         accepts_metadata=True,
     ),
     "GET": Operation(
-        "s3:GetObject", objects.get_object, headers=frozenset({"x-amz-checksum-mode"})
+        "s3:GetObject", objects.get_object, headers=frozenset({"x-amz-checksum-mode", "if-match"})
     ),
     "HEAD": Operation(
         "s3:GetObject", objects.head_object, headers=frozenset({"x-amz-checksum-mode"})
     ),
     "DELETE": Operation("s3:DeleteObject", objects.delete_object),
+}
+_CREATE_UPLOAD = Operation(
+    "s3:PutObject",
+    multipart.create_multipart_upload,
+    query=frozenset({"uploads"}),
+    headers=frozenset({"x-amz-checksum-algorithm", "x-amz-checksum-type"}),
+    accepts_metadata=True,
+)
+# These have an uploadId parameter.
+_UPLOAD_OPERATIONS = {
+    "PUT": Operation(
+        "s3:PutObject",
+        multipart.upload_part,
+        query=frozenset({"uploadId", "partNumber"}),
+        headers=_BODY_CHECKSUMS,
+    ),
+    "GET": Operation(
+        "s3:ListMultipartUploadParts",
+        multipart.list_parts,
+        query=frozenset({"uploadId", "max-parts", "part-number-marker"}),
+    ),
+    "POST": Operation(
+        "s3:PutObject", multipart.complete_multipart_upload, query=frozenset({"uploadId"})
+    ),
+    "DELETE": Operation(
+        "s3:AbortMultipartUpload",
+        multipart.abort_multipart_upload,
+        query=frozenset({"uploadId"}),
+    ),
 }
 
 
@@ -106,12 +143,18 @@ def choose_operation(method: str, target: Target, query: Mapping[str, str]) -> O
     operation: Operation | None = None
     if not target.bucket:
         operation = _LIST_BUCKETS if method == "GET" and not target.key else None
+    elif not target.key and method == "GET" and "uploads" in query:
+        operation = _LIST_UPLOADS
     elif not target.key and method == "GET":
         operation = _LIST_OBJECTS_V2 if "list-type" in query else _LIST_OBJECTS
     elif not target.key and method == "POST":
         operation = _DELETE_OBJECTS if "delete" in query else None
     elif not target.key:
         operation = _BUCKET_OPERATIONS.get(method)
+    elif "uploadId" in query:
+        operation = _UPLOAD_OPERATIONS.get(method)
+    elif method == "POST":
+        operation = _CREATE_UPLOAD if "uploads" in query else None
     else:
         operation = _OBJECT_OPERATIONS.get(method)
     if operation is None:
@@ -124,7 +167,7 @@ def choose_operation(method: str, target: Target, query: Mapping[str, str]) -> O
 
 def check_headers(call: Call, operation: Operation) -> None:
     for name in call.request.headers:
-        supported = name not in _UNSUPPORTED_HEADERS
+        supported = name not in _UNSUPPORTED_HEADERS or name in operation.headers
         if name.startswith("x-amz-meta-"):
             supported = operation.accepts_metadata
         elif name.startswith("x-amz-"):

@@ -27,8 +27,12 @@ from minicloud.storage import (
     KeyTooLong,
     MetadataTooLarge,
     ObjectNotFound,
+    PartNotFound,
+    PartsOutOfOrder,
+    PartTooSmall,
     Storage,
     StorageError,
+    UploadNotFound,
 )
 
 _STORAGE_ERRORS: dict[type[StorageError], str] = {
@@ -41,6 +45,10 @@ _STORAGE_ERRORS: dict[type[StorageError], str] = {
     KeyTooLong: "KeyTooLongError",
     MetadataTooLarge: "MetadataTooLarge",
     ObjectNotFound: "NoSuchKey",
+    PartNotFound: "InvalidPart",
+    PartsOutOfOrder: "InvalidPartOrder",
+    PartTooSmall: "EntityTooSmall",
+    UploadNotFound: "NoSuchUpload",
 }
 
 _log = logging.getLogger("minicloud.requests")

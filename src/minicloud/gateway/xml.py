@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from collections.abc import Iterator
 from dataclasses import dataclass, field
 from xml.parsers import expat
@@ -10,8 +11,11 @@ from minicloud.gateway.errors import S3Error
 
 _NAMESPACE = "http://s3.amazonaws.com/doc/2006-03-01/"
 
-# Limits on what a request can make the parser hold in memory. The largest valid request deletes
-# 1,000 objects, each described by a handful of elements.
+# https://www.w3.org/TR/xml/#charsets
+_IMPOSSIBLE = re.compile("[^\t\n\r\u0020-\ud7ff\ue000-\ufffd\U00010000-\U0010ffff]")
+
+# Limits on what a request can make the parser hold in memory. This many elements are enough to
+# delete 1,000 objects, each described by a handful of them.
 _MAX_ELEMENTS = 10_000
 # The most of one tag or piece of text to wait for. The document is parsed in steps of this size.
 _MAX_PENDING = 64 * 1024
@@ -46,6 +50,11 @@ def _render_content(content: Content) -> str:
             return content
 
 
+def can_hold(text: str) -> bool:
+    """Whether XML can represent the text. There is no way to escape some control characters."""
+    return not _IMPOSSIBLE.search(text)
+
+
 @dataclass
 class Element:
     name: str
@@ -66,7 +75,7 @@ class Element:
         return self.text
 
 
-def parse(document: bytes, root_name: str) -> Element:
+def parse(document: bytes, root_name: str, max_elements: int = _MAX_ELEMENTS) -> Element:
     """Parse a request body, ignoring namespaces."""
     top = Element("")
     open_elements = [top]
@@ -75,7 +84,7 @@ def parse(document: bytes, root_name: str) -> Element:
     def start(name: str, _attributes: dict[str, str]) -> None:
         nonlocal count
         count += 1
-        if count > _MAX_ELEMENTS:
+        if count > max_elements:
             raise S3Error("MalformedXML")
         element = Element(name.rpartition(" ")[2])
         open_elements[-1].children.append(element)

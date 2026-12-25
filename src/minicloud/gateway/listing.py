@@ -2,8 +2,6 @@
 
 import base64
 import binascii
-from collections.abc import Callable
-from urllib.parse import quote
 
 from starlette.concurrency import run_in_threadpool
 from starlette.responses import Response
@@ -26,7 +24,7 @@ async def list_objects_v2(call: Call) -> Response:
     start_after = call.query.get("start-after")
     token = call.query.get("continuation-token")
     after = start_after or "" if token is None else _decode_token(token)
-    encode = _key_encoder(call)
+    encode = call.key_encoder()
     listing = await _list(call, after)
 
     fields: _Fields = [("KeyCount", len(listing.entries))]
@@ -42,7 +40,7 @@ async def list_objects_v2(call: Call) -> Response:
 async def list_objects(call: Call) -> Response:
     """https://docs.aws.amazon.com/AmazonS3/latest/API/API_ListObjects.html"""
     marker = call.query.get("marker")
-    encode = _key_encoder(call)
+    encode = call.key_encoder()
     listing = await _list(call, marker or "")
 
     fields: _Fields = []
@@ -61,16 +59,16 @@ async def _list(call: Call, after: str) -> Listing:
         prefix=call.query.get("prefix", ""),
         delimiter=call.query.get("delimiter", ""),
         after=after,
-        limit=_max_keys(call),
+        limit=call.page_size("max-keys", _MAX_KEYS),
     )
 
 
 def _response(call: Call, listing: Listing, fields: _Fields) -> Response:
-    encode = _key_encoder(call)
+    encode = call.key_encoder()
     content: _Fields = [
         ("Name", call.bucket),
         ("Prefix", encode(call.query.get("prefix", ""))),
-        ("MaxKeys", _max_keys(call)),
+        ("MaxKeys", call.page_size("max-keys", _MAX_KEYS)),
         ("IsTruncated", listing.truncated),
         *fields,
     ]
@@ -88,32 +86,13 @@ def _response(call: Call, listing: Listing, fields: _Fields) -> Response:
                     [
                         ("Key", encode(entry.key)),
                         ("LastModified", iso8601(entry.modified_at)),
-                        ("ETag", f'"{entry.md5}"'),
+                        ("ETag", f'"{entry.etag}"'),
                         ("Size", entry.size),
                         ("StorageClass", "STANDARD"),
                     ],
                 )
             )
     return xml_response("ListBucketResult", content)
-
-
-def _max_keys(call: Call) -> int:
-    value = call.query.get("max-keys", str(_MAX_KEYS))
-    # The length limit avoids converting absurdly long numbers.
-    if not (value.isascii() and value.isdecimal() and len(value) <= 10):
-        raise S3Error("InvalidArgument", "max-keys must be a whole number, and not negative.")
-    return min(int(value), _MAX_KEYS)
-
-
-def _key_encoder(call: Call) -> Callable[[str], str]:
-    """Keys can hold characters that XML can't, so clients may ask for them to be URL-encoded."""
-    match call.query.get("encoding-type"):
-        case None:
-            return str
-        case "url":
-            return quote
-        case _:
-            raise S3Error("InvalidArgument", "The encoding type must be 'url'.")
 
 
 def _name(entry: ObjectInfo | str) -> str:

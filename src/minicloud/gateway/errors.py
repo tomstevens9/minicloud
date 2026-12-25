@@ -15,6 +15,10 @@ _ERRORS = {
     ),
     "BucketNotEmpty": (409, "The bucket you tried to delete is not empty."),
     "EntityTooLarge": (400, "Your proposed upload exceeds the maximum allowed object size."),
+    "EntityTooSmall": (
+        400,
+        "Your proposed upload is smaller than the minimum allowed object size.",
+    ),
     "InternalError": (500, "We encountered an internal error. Please try again."),
     "InvalidAccessKeyId": (
         403,
@@ -24,6 +28,16 @@ _ERRORS = {
     "InvalidBucketName": (400, "The specified bucket is not valid."),
     "InvalidDigest": (400, "The Content-MD5 you specified is not valid."),
     "InvalidLocationConstraint": (400, "The specified location constraint is not valid."),
+    "InvalidPart": (
+        400,
+        "One or more of the specified parts could not be found. The part might not have been "
+        "uploaded, or the specified entity tag might not have matched the part's entity tag.",
+    ),
+    "InvalidPartOrder": (
+        400,
+        "The list of parts was not in ascending order. Parts list must be specified in order by "
+        "part number.",
+    ),
     "InvalidRange": (416, "The requested range cannot be satisfied."),
     "InvalidRequest": (400, "The request is not valid."),
     "InvalidURI": (400, "The specified URI couldn't be parsed."),
@@ -41,7 +55,13 @@ _ERRORS = {
     "MissingContentLength": (411, "You must provide the Content-Length HTTP header."),
     "NoSuchBucket": (404, "The specified bucket does not exist."),
     "NoSuchKey": (404, "The specified key does not exist."),
+    "NoSuchUpload": (
+        404,
+        "The specified multipart upload does not exist. The upload ID might be invalid, or the "
+        "multipart upload might have been aborted or completed.",
+    ),
     "NotImplemented": (501, "The request needs functionality that is not implemented."),
+    "PreconditionFailed": (412, "At least one of the preconditions you specified did not hold."),
     "RequestTimeTooSkewed": (
         403,
         "The difference between the request time and the server's time is too large.",
