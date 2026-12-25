@@ -30,8 +30,8 @@ class Call:
     bucket: str
     key: str
     query: Mapping[str, str]
-    is_allowed: Callable[[str], bool]
-    """Whether the caller may perform this operation's action on an ARN."""
+    is_allowed: Callable[[str, str], bool]
+    """Whether the caller may perform an action on an ARN. It may block on the disk."""
 
     def header(self, name: str) -> str | None:
         """The value of a header, joining repeated ones as S3 does."""

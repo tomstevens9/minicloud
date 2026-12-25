@@ -1,14 +1,6 @@
-"""The database's tables, and how to bring those of older versions up to date.
+"""The storage component's tables. See minicloud.database for how the steps are used."""
 
-The version is kept in SQLite's `user_version`. Never change a step that has been released: add
-another one. New databases go through every step too, so upgrading is tested all the time.
-"""
-
-import sqlite3
-from pathlib import Path
-
-# Each step brings a database to the next version, starting from 0.
-_STEPS = [
+STEPS = [
     # Milestone 1 recorded no version, so its tables may exist already.
     """
     CREATE TABLE IF NOT EXISTS buckets (
@@ -89,31 +81,8 @@ _STEPS = [
         PRIMARY KEY (upload, number)
     ) STRICT;
     """,
+    # Milestone 3 added the identity component, which has a database of its own. Nothing changes
+    # here, but servers from milestone 2 look only at this version. They must refuse the data,
+    # because they would ignore its users.
+    "",
 ]
-
-
-class NewerDataDirectory(Exception):
-    """The data was written by a newer version of minicloud, which this one can't understand."""
-
-
-def open_database(path: Path) -> sqlite3.Connection:
-    """Open a database and upgrade it. Each step happens completely or not at all."""
-    database = sqlite3.connect(path, isolation_level=None, check_same_thread=False)
-    try:
-        # Before anything else, because nothing may be changed in a newer database.
-        [version] = database.execute("PRAGMA user_version").fetchone()
-        if version > len(_STEPS):
-            raise NewerDataDirectory
-        database.execute("PRAGMA journal_mode = WAL")
-        # Flush every transaction to disk before reporting success.
-        database.execute("PRAGMA synchronous = FULL")
-        database.execute("PRAGMA foreign_keys = ON")
-        for number, step in enumerate(_STEPS[version:], version + 1):
-            # Closing the connection after an error undoes the transaction.
-            database.executescript(
-                f"BEGIN IMMEDIATE; {step} PRAGMA user_version = {number:d}; COMMIT;"
-            )
-    except BaseException:
-        database.close()
-        raise
-    return database

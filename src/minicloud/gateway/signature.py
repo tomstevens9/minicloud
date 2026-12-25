@@ -46,10 +46,24 @@ class _Authorization:
     signature: str
 
 
+def signed_service(request: SignedRequest) -> str:
+    """The service that a request says it was signed for. Nothing has been checked yet."""
+    return _parse_authorization(request.header("authorization")).service
+
+
 def authenticate(
-    request: SignedRequest, identity: Identity, region: str, now: datetime
-) -> tuple[AccessKey, str]:
-    """Return the access key that signed the request, and the service it was signed for."""
+    request: SignedRequest,
+    identity: Identity,
+    region: str,
+    now: datetime,
+    *,
+    body_sha256: str | None = None,
+) -> AccessKey:
+    """Return the access key that signed the request.
+
+    Every signature covers a SHA-256 of the body. S3's clients send it in a header, which must be
+    compared with the body later. For other services, the caller must work it out beforehand.
+    """
     authorization = _parse_authorization(request.header("authorization"))
     if authorization.region != region:
         # AWS also names the region in a Region element. boto3 would act on that by silently
@@ -66,10 +80,12 @@ def authenticate(
 
     timestamp = _check_clock(request.header("x-amz-date"), authorization.date, now)
     _check_required_headers_are_signed(request, authorization.signed_headers)
-    expected = _signature(request, authorization, timestamp, access_key.secret)
+    if body_sha256 is None:
+        body_sha256 = request.header("x-amz-content-sha256") or ""
+    expected = _signature(request, authorization, timestamp, access_key.secret, body_sha256)
     if not hmac.compare_digest(expected, authorization.signature):
         raise S3Error("SignatureDoesNotMatch")
-    return access_key, authorization.service
+    return access_key
 
 
 def _parse_authorization(header: str | None) -> _Authorization:
@@ -119,10 +135,14 @@ def _check_required_headers_are_signed(request: SignedRequest, signed: Sequence[
 
 
 def _signature(
-    request: SignedRequest, authorization: _Authorization, timestamp: str, secret: str
+    request: SignedRequest,
+    authorization: _Authorization,
+    timestamp: str,
+    secret: str,
+    body_sha256: str,
 ) -> str:
     scope = f"{authorization.date}/{authorization.region}/{authorization.service}/aws4_request"
-    canonical_request = _canonical_request(request, authorization.signed_headers)
+    canonical_request = _canonical_request(request, authorization.signed_headers, body_sha256)
     string_to_sign = "\n".join(
         [_ALGORITHM, timestamp, scope, hashlib.sha256(canonical_request).hexdigest()]
     )
@@ -132,7 +152,9 @@ def _signature(
     return key.hex()
 
 
-def _canonical_request(request: SignedRequest, signed_headers: Sequence[str]) -> bytes:
+def _canonical_request(
+    request: SignedRequest, signed_headers: Sequence[str], body_sha256: str
+) -> bytes:
     path = quote(unquote_to_bytes(request.raw_path), safe="/")
     parameters = sorted(
         (_encode(name), _encode(value))
@@ -154,7 +176,7 @@ def _canonical_request(request: SignedRequest, signed_headers: Sequence[str]) ->
             "&".join(f"{name}={value}" for name, value in parameters).encode(),
             b"".join(headers),
             ";".join(signed_headers).encode("latin-1"),
-            (request.header("x-amz-content-sha256") or "").encode("latin-1"),
+            body_sha256.encode("latin-1"),
         ]
     )
 

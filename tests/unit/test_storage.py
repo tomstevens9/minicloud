@@ -373,7 +373,7 @@ def test_failed_upgrade_changes_nothing(tmp_path: Path, monkeypatch: pytest.Monk
     broken_step = "DROP TABLE object_files; DELETE FROM objects; SELECT * FROM no_such_table;"
 
     with monkeypatch.context() as patch:
-        patch.setattr(schema, "_STEPS", [*schema._STEPS, broken_step])
+        patch.setattr(schema, "STEPS", [*schema.STEPS, broken_step])
         with pytest.raises(sqlite3.OperationalError, match="no_such_table"):
             Storage(tmp_path)
 

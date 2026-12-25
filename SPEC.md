@@ -150,6 +150,13 @@ An unsupported operation or setting returns an error. It never silently succeeds
 - A multipart upload with a composite checksum may have gaps between its part numbers. AWS returns a 500 error.
 - Responses to multipart requests leave out a key that XML can't represent, such as one with a control character, so that the client can still read the upload ID. AWS doesn't say what it does.
 - A bucket can trigger any function in the account without a separate Lambda permission.
+- The configured admin is not an IAM user, and may do everything. IAM requests that leave out `UserName` mean the caller, so from the admin they get a `ValidationError`. AWS answers them for the account's root user.
+- Users and roles have no paths other than `/`, tags, permissions boundaries, descriptions or session durations. Access keys are always active. Asking for any of these returns `NotImplemented`, which is not an IAM error in AWS.
+- User, role and policy names must be given in the case they were created with. AWS doesn't say whether it finds them in another case.
+- A role can be trusted only by `lambda.amazonaws.com`, because nothing else can use one. Any other trust policy is refused as malformed.
+- Valid policies that use `Condition`, `NotAction`, `NotResource` or a policy variable, such as `${aws:username}`, are refused as malformed.
+- A wildcard in a policy's ARN never matches past a colon, except in the last part of the ARN. AWS says that one at the end of any part can. That would let a key in one bucket be named so that it matches a policy meant for another.
+- IAM requests must be a POST with the parameters in the body. AWS also accepts them in the URL.
 
 ## Facts to build on
 
@@ -165,6 +172,7 @@ Observed from `boto3` 1.45.8 against a plain HTTP endpoint on `localhost`:
 - `upload_file` splits files of 8 MiB or more into 8 MiB parts, and sends several at once. It creates the upload with `x-amz-checksum-algorithm: CRC32`, and lists each part's CRC32 when completing it. `create_multipart_upload` called directly asks for no checksum, but `upload_part` still sends a CRC32.
 - `download_file` fetches large objects as several ranges, each with `If-Match` set to the ETag from HeadObject.
 - IAM uses form-encoded POST requests. Lambda uses REST paths with JSON.
+- IAM requests don't send `X-Amz-Content-SHA256`, but the signature still covers the body's SHA-256. The server must read the whole body before it can check the signature, so its size is limited.
 
 Signature Version 4 needs the original secret key, so access keys can't be stored as hashes. Restrict the data directory to the server's user.
 
@@ -173,6 +181,8 @@ Signature Version 4 needs the original secret key, so access keys can't be store
 - **HTTP framework: Starlette on uvicorn.** uvicorn sends `100 Continue` only when the app starts reading the body, so a bad signature can be refused before the upload. Both are small and pure Python, and the ASGI interface lets the server be replaced. Route on `raw_path`, because Starlette's normal path is already decoded.
 - **Region: `home-1`, configurable.** There is only one region, so its name should say where it is. `boto3` accepts any name for S3, IAM and Lambda, but clients must set it. `MINICLOUD_REGION` changes it. Requests signed for another region are rejected. Where AWS treats `us-east-1` specially, follow the other regions: re-creating a bucket you own returns 409 `BucketAlreadyOwnedByYou`.
 - **Schema version: SQLite's `user_version`.** It is stored in the database file itself and can be read before touching any table. A database from milestone 1 has the value 0.
+
+- **IAM error codes:** AWS's documentation disagrees with itself. The IAM reference lists `UnrecognizedClientException` and `AccessDeniedException`, while the AWS CLI's documentation shows `InvalidClientTokenId` for an unknown key. We return `InvalidClientTokenId` and `AccessDenied`. For a clock that is wrong, the IAM reference has `RequestExpired` and the user guide describes a failed signature check. We return `SignatureDoesNotMatch`. None of these has been checked against real AWS.
 
 ## Decisions still open
 

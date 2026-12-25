@@ -16,10 +16,7 @@ async def delete_objects(call: Call) -> Response:
     if call.header("content-md5") is None and call.header("x-amz-checksum-crc32") is None:
         raise S3Error("InvalidRequest", "A Content-MD5 or x-amz-checksum-crc32 header is required.")
     keys, quiet = _parse(await call.read_document())
-    allowed: list[str] = []
-    refused: list[str] = []
-    for key in keys:
-        (allowed if call.is_allowed(arn(call.bucket, key)) else refused).append(key)
+    allowed, refused = await run_in_threadpool(_ask_about_each, call, keys)
     await run_in_threadpool(call.storage.delete_objects, call.bucket, allowed)
 
     result: list[tuple[str, Content]] = []
@@ -31,6 +28,16 @@ async def delete_objects(call: Call) -> Response:
         for key in refused
     ]
     return xml_response("DeleteResult", result)
+
+
+def _ask_about_each(call: Call, keys: list[str]) -> tuple[list[str], list[str]]:
+    """Split the keys into those that the caller may delete, and the rest."""
+    allowed: list[str] = []
+    refused: list[str] = []
+    for key in keys:
+        may_delete = call.is_allowed("s3:DeleteObject", arn(call.bucket, key))
+        (allowed if may_delete else refused).append(key)
+    return allowed, refused
 
 
 def _parse(document: bytes) -> tuple[list[str], bool]:

@@ -2,7 +2,7 @@
 
 AWS-compatible object storage, identity and functions in Python. `SPEC.md` defines the scope and milestones. Read the current milestone before starting work. `PROGRESS.md` says where the work stands and what comes next. Read it first, and update it when a milestone, the next step or a known gap changes.
 
-**Current milestone: 2, multipart uploads**
+**Current milestone: 3, identity**
 
 ## Commands
 
@@ -16,7 +16,7 @@ Work is finished only when `make check` passes. If it can't pass, say so and sho
 
 ## Rules
 
-- `tests/acceptance/` is the contract. Once a human has approved a test there, don't edit, skip or weaken it. If one looks wrong, stop and explain why, citing AWS's documentation. Change files there only with the Edit and Write tools, because a hook asks the user first.
+- `tests/acceptance/` is the contract. Once a human has approved a test there, don't edit, skip or weaken it. If one looks wrong, stop and explain why, citing AWS's documentation.
 - Acceptance tests use real `boto3` clients against a real running server. No mocks, and no special client settings to work around our bugs.
 - Don't use `botocore`, `moto`, LocalStack or similar in `src/`. Sharing code with the client would hide mistakes.
 - Check AWS's documentation for API behaviour instead of relying on memory.

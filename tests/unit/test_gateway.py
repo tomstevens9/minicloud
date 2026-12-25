@@ -5,6 +5,7 @@ import base64
 import hashlib
 from collections.abc import Awaitable, Callable, Iterator
 from pathlib import Path
+from tempfile import TemporaryDirectory
 from urllib.parse import unquote
 
 import pytest
@@ -20,6 +21,11 @@ from minicloud.storage import ObjectInfo, ObjectProperties, Storage
 
 ADMIN = AccessKey("admin", "secret")
 REGION = "home-1"
+# Not a valid signature, but enough to say which service it is for.
+IAM_AUTHORIZATION = {
+    "Authorization": f"AWS4-HMAC-SHA256 Credential=admin/20260101/{REGION}/iam/aws4_request, "
+    f"SignedHeaders=host, Signature={'0' * 64}"
+}
 
 
 @pytest.fixture
@@ -28,6 +34,13 @@ def storage(tmp_path: Path) -> Iterator[Storage]:
     storage.create_bucket("bucket")
     yield storage
     storage.close()
+
+
+@pytest.fixture
+def identity(tmp_path: Path) -> Iterator[Identity]:
+    identity = Identity(ADMIN, tmp_path / "identity")
+    yield identity
+    identity.close()
 
 
 def put(storage: Storage, *keys: str) -> None:
@@ -96,16 +109,29 @@ def call_signed(
             await asyncio.Event().wait()
         return {"type": "http.request", "body": waiting.pop(), "more_body": False}
 
-    gateway = Gateway(identity or Identity(ADMIN), storage, REGION)
-    status, _, text = call(gateway, method, path, dict(request.headers.items()), receive)
-    return status, text
+    def send(identity: Identity) -> tuple[int, str]:
+        gateway = Gateway(identity, storage, REGION)
+        status, _, text = call(gateway, method, path, dict(request.headers.items()), receive)
+        return status, text
+
+    if identity is not None:
+        return send(identity)
+    with TemporaryDirectory() as directory:
+        admin_only = Identity(ADMIN, Path(directory))
+        try:
+            return send(admin_only)
+        finally:
+            admin_only.close()
 
 
 def _md5(body: bytes) -> str:
     return base64.b64encode(hashlib.md5(body, usedforsecurity=False).digest()).decode()
 
 
-def test_refusal_does_not_wait_for_an_endless_body(storage: Storage) -> None:
+@pytest.mark.parametrize("authorization", [{}, IAM_AUTHORIZATION], ids=["S3", "IAM"])
+def test_refusal_does_not_wait_for_an_endless_body(
+    storage: Storage, identity: Identity, authorization: dict[str, str]
+) -> None:
     received = 0
 
     async def receive() -> Message:
@@ -114,18 +140,17 @@ def test_refusal_does_not_wait_for_an_endless_body(storage: Storage) -> None:
         assert received < 5000, "the server is still reading"
         return {"type": "http.request", "body": b"x" * 1024, "more_body": True}
 
-    gateway = Gateway(Identity(ADMIN), storage, REGION)
-    headers = {"Host": "localhost", "Transfer-Encoding": "chunked"}
+    gateway = Gateway(identity, storage, REGION)
+    headers = {"Host": "localhost", "Transfer-Encoding": "chunked", **authorization}
     status, response_headers, _ = call(gateway, "PUT", "/bucket/key", headers, receive)
 
-    assert status == 403
+    assert status == (400 if authorization else 403)
     # Otherwise the rest of the body would be mistaken for the next request.
     assert response_headers[b"connection"] == b"close"
 
 
-@pytest.mark.parametrize("service", ["iam", "lambda"])
-def test_requests_for_other_services_are_refused(storage: Storage, service: str) -> None:
-    status, body = call_signed(storage, "GET", "/", service=service)
+def test_requests_for_other_services_are_refused(storage: Storage) -> None:
+    status, body = call_signed(storage, "GET", "/", service="lambda")
 
     assert status == 501
     assert "<Code>NotImplemented</Code>" in body
@@ -186,7 +211,7 @@ def test_malformed_bucket_configuration_creates_nothing(
 
 
 @pytest.mark.parametrize("quiet", ["true", "false"])
-def test_bulk_delete_asks_about_each_object(storage: Storage, quiet: str) -> None:
+def test_bulk_delete_asks_about_each_object(storage: Storage, tmp_path: Path, quiet: str) -> None:
     class OnlyPublicObjects(Identity):
         def is_allowed(self, caller: AccessKey, action: str, resource: str) -> bool:
             return action == "s3:DeleteObject" and resource.startswith("arn:aws:s3:::bucket/public")
@@ -199,7 +224,7 @@ def test_bulk_delete_asks_about_each_object(storage: Storage, quiet: str) -> Non
         "POST",
         "/bucket?delete",
         f"<Delete>{objects}<Quiet>{quiet}</Quiet></Delete>".encode(),
-        identity=OnlyPublicObjects(ADMIN),
+        identity=OnlyPublicObjects(ADMIN, tmp_path / "identity"),
     )
 
     assert status == 200
@@ -276,7 +301,7 @@ def test_malformed_completion_creates_nothing(storage: Storage, document: str, c
     ],
 )
 def test_multipart_operations_ask_for_permission(
-    storage: Storage, method: str, path: str, action: str, resource: str
+    storage: Storage, tmp_path: Path, method: str, path: str, action: str, resource: str
 ) -> None:
     """https://docs.aws.amazon.com/AmazonS3/latest/userguide/mpuoverview.html#mpuAndPermissions"""
     asked = []
@@ -286,7 +311,9 @@ def test_multipart_operations_ask_for_permission(
             asked.append((action, resource))
             return False
 
-    status, _ = call_signed(storage, method, path, identity=RefuseEverything(ADMIN))
+    status, _ = call_signed(
+        storage, method, path, identity=RefuseEverything(ADMIN, tmp_path / "identity")
+    )
 
     assert status == 403
     assert asked == [(action, f"arn:aws:s3:::{resource}")]
@@ -375,3 +402,85 @@ def test_completion_returns_the_location(storage: Storage, path: str, location: 
         if element.name == "Location"
     ]
     assert found == location
+
+
+# IAM
+
+
+@pytest.mark.parametrize(
+    ("method", "path", "body", "status", "code"),
+    [
+        ("POST", "/", b"", 400, "MissingAction"),
+        ("POST", "/", b"Version=2010-05-08", 400, "MissingAction"),
+        ("POST", "/", b"Action", 400, "ValidationError"),
+        ("POST", "/", b"Action=ListUsers&Version=2010-05-08&Marker=%FF", 400, "ValidationError"),
+        ("POST", "/", b"Action=ListUsers&Action=DeleteUser", 400, "ValidationError"),
+        ("POST", "/", b"&".join([b"a=b"] * 1000), 400, "ValidationError"),
+        ("POST", "/", b"Action=ListUsers", 501, "NotImplemented"),
+        ("POST", "/", b"Action=CreateUser&Version=2010-05-08", 400, "ValidationError"),
+        (
+            "POST",
+            "/",
+            b"Action=PutUserPolicy&Version=2010-05-08&UserName=u&PolicyName=p",
+            400,
+            "ValidationError",
+        ),
+        ("POST", "/", b"Action=ListUsers&Version=2010-05-08&MaxItems=0", 400, "ValidationError"),
+        ("POST", "/", b"Action=ListUsers&Version=2010-05-08&MaxItems=1001", 400, "ValidationError"),
+        ("POST", "/", b"Action=ListUsers&Version=2010-05-08&MaxItems=x", 400, "ValidationError"),
+        # A name that XML can't hold must not make the response unreadable.
+        ("POST", "/", b"Action=ListUsers&Version=2010-05-08&%01=x", 501, "NotImplemented"),
+        ("GET", "/?Action=ListUsers&Version=2010-05-08", b"", 501, "NotImplemented"),
+        ("POST", "/bucket", b"Action=ListUsers&Version=2010-05-08", 501, "NotImplemented"),
+    ],
+)
+def test_malformed_iam_request_is_refused(
+    storage: Storage, method: str, path: str, body: bytes, status: int, code: str
+) -> None:
+    got, document = call_signed(storage, method, path, body, service="iam")
+
+    assert (got, code in document) == (status, True)
+    [error, _request_id] = parse(document.encode(), "ErrorResponse")
+    assert [child.value for child in error if child.name == "Code"] == [code]
+
+
+def test_oversized_iam_request_is_refused(storage: Storage) -> None:
+    status, body = call_signed(storage, "POST", "/", b"x" * (1024 * 1024 + 1), service="iam")
+
+    assert status == 400
+    assert "<Code>ValidationError</Code>" in body
+
+
+def test_internal_error_is_reported_as_iam_does(storage: Storage, identity: Identity) -> None:
+    identity.close()
+
+    status, body = call_signed(
+        storage,
+        "POST",
+        "/",
+        b"Action=ListUsers&Version=2010-05-08",
+        service="iam",
+        identity=identity,
+    )
+
+    assert status == 500
+    assert "<Code>ServiceFailure</Code>" in body
+    assert "sqlite" not in body
+
+
+@pytest.mark.parametrize("authorization", ["AWS admin:signature", "AWS4-HMAC-SHA256 nonsense"])
+def test_iam_request_with_malformed_authorization_is_refused(
+    storage: Storage, identity: Identity, authorization: str
+) -> None:
+    """Without a credential scope, only the shape of the request says that it is for IAM."""
+
+    async def receive() -> Message:
+        return {"type": "http.request", "body": b"", "more_body": False}
+
+    status, _, body = call(
+        Gateway(identity, storage, REGION), "POST", "/", {"Authorization": authorization}, receive
+    )
+
+    assert status == 400
+    [error, _request_id] = parse(body.encode(), "ErrorResponse")
+    assert ("Code", "IncompleteSignature") in [(child.name, child.text) for child in error]

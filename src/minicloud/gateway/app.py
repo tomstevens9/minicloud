@@ -8,16 +8,18 @@ import traceback
 import uuid
 from datetime import UTC, datetime
 
+from starlette.concurrency import run_in_threadpool
 from starlette.requests import ClientDisconnect, Request
 from starlette.responses import Response
 from starlette.types import Message, Receive, Scope, Send
 
+from minicloud.gateway import iam
 from minicloud.gateway.call import Call, arn
-from minicloud.gateway.errors import S3Error
+from minicloud.gateway.errors import RequestError, S3Error
 from minicloud.gateway.routing import check_headers, choose_operation, parse_query, parse_target
-from minicloud.gateway.signature import SignedRequest, authenticate
+from minicloud.gateway.signature import SignedRequest, authenticate, signed_service
 from minicloud.gateway.xml import render
-from minicloud.identity import Identity
+from minicloud.identity import Identity, IdentityError
 from minicloud.storage import (
     BucketExists,
     BucketNotEmpty,
@@ -102,49 +104,81 @@ class Gateway:
             _log.info(json.dumps(entry))
 
     async def _respond(self, request: Request, entry: dict[str, object]) -> Response:
+        request_id = str(entry["request_id"])
+        signed = SignedRequest(
+            request.method,
+            request.scope["raw_path"],
+            request.scope["query_string"],
+            request.scope["headers"],
+        )
+        service = None
+        refusal: Exception
         try:
-            return await self._handle(request)
-        except S3Error as error:
+            try:
+                service = signed_service(signed)
+            except S3Error:
+                if not iam.is_likely(signed):
+                    raise
+                service = "iam"
+                raise iam.unidentified_error(signed) from None
+            if service == "iam":
+                return await iam.respond(request, signed, self._identity, self._region, request_id)
+            return await self._respond_as_s3(request, signed, service)
+        except (RequestError, StorageError, IdentityError) as error:
             refusal = error
-        except StorageError as error:
-            refusal = S3Error(_STORAGE_ERRORS[type(error)])
         except ClientDisconnect:
             raise
-        except Exception:
+        except Exception as error:
             entry["exception"] = traceback.format_exc()
-            refusal = S3Error("InternalError")
-        entry["error"] = refusal.code
-        body = render(
-            "Error",
-            [
-                ("Code", refusal.code),
-                ("Message", refusal.message),
-                ("RequestId", str(entry["request_id"])),
-            ],
-            namespace=False,
-        )
-        return Response(body, refusal.status, refusal.headers, "application/xml")
+            refusal = error
+        if service == "iam":
+            described = iam.describe_error(refusal)
+            body = iam.render_error(described, request_id)
+        else:
+            described = _describe_error(refusal)
+            body = _render_error(described, request_id)
+        entry["error"] = described.code
+        return Response(body, described.status, described.headers, "application/xml")
 
-    async def _handle(self, request: Request) -> Response:
-        scope = request.scope
-        signed = SignedRequest(
-            request.method, scope["raw_path"], scope["query_string"], scope["headers"]
+    async def _respond_as_s3(
+        self, request: Request, signed: SignedRequest, service: str
+    ) -> Response:
+        caller = await run_in_threadpool(
+            authenticate, signed, self._identity, self._region, datetime.now(UTC)
         )
-        caller, service = authenticate(signed, self._identity, self._region, datetime.now(UTC))
         if service != "s3":
-            raise S3Error("NotImplemented", f"The service '{service}' is not implemented.")
+            raise S3Error("NotImplemented", f"The service {service!a} is not implemented.")
 
-        target = parse_target(scope["raw_path"])
-        query = parse_query(scope["query_string"])
+        target = parse_target(signed.raw_path)
+        query = parse_query(signed.query_string)
         operation = choose_operation(request.method, target, query)
-        is_allowed = functools.partial(self._identity.is_allowed, caller, operation.action)
-        if not operation.checks_each_object and not is_allowed(arn(target.bucket, target.key)):
+        is_allowed = functools.partial(self._identity.is_allowed, caller)
+        if not operation.checks_each_object and not await run_in_threadpool(
+            is_allowed, operation.action, arn(target.bucket, target.key)
+        ):
             raise S3Error("AccessDenied")
         call = Call(
             self._storage, self._region, request, target.bucket, target.key, query, is_allowed
         )
         check_headers(call, operation)
         return await operation.handle(call)
+
+
+def _describe_error(error: Exception) -> RequestError:
+    """What S3 says about an error."""
+    if isinstance(error, RequestError):
+        return error
+    if isinstance(error, StorageError):
+        return S3Error(_STORAGE_ERRORS[type(error)])
+    return S3Error("InternalError")
+
+
+def _render_error(error: RequestError, request_id: str) -> bytes:
+    return render(
+        "Error",
+        [("Code", error.code), ("Message", error.message), ("RequestId", request_id)],
+        namespace=None,
+    )
 
 
 async def _finish_body(request: Request, response: Response) -> None:

@@ -1,11 +1,12 @@
-"""S3 error responses.
+"""The errors that S3 and IAM report.
 
 https://docs.aws.amazon.com/AmazonS3/latest/API/API_Error.html
+https://docs.aws.amazon.com/IAM/latest/APIReference/CommonErrors.html
 """
 
 from collections.abc import Mapping
 
-_ERRORS = {
+_S3_ERRORS = {
     "AccessDenied": (403, "Access Denied"),
     "AuthorizationHeaderMalformed": (400, "The authorization header you provided is invalid."),
     "BadDigest": (400, "The checksum you specified did not match what we received."),
@@ -79,14 +80,47 @@ _ERRORS = {
 }
 
 
-class S3Error(Exception):
+_IAM_ERRORS = {
+    "AccessDenied": 403,
+    "DeleteConflict": 409,
+    "EntityAlreadyExists": 409,
+    "IncompleteSignature": 400,
+    # Not in AWS's list of IAM errors, but the AWS CLI's documentation shows it.
+    "InvalidClientTokenId": 403,
+    "LimitExceeded": 409,
+    "MalformedPolicyDocument": 400,
+    "MissingAction": 400,
+    "MissingAuthenticationToken": 403,
+    "NoSuchEntity": 404,
+    # Not one of AWS's. It is what S3 calls the same thing.
+    "NotImplemented": 501,
+    "ServiceFailure": 500,
+    "SignatureDoesNotMatch": 403,
+    "ValidationError": 400,
+}
+
+
+class RequestError(Exception):
     """A refusal that is reported to the client."""
 
     def __init__(
-        self, code: str, message: str | None = None, headers: Mapping[str, str] | None = None
+        self, code: str, status: int, message: str, headers: Mapping[str, str] | None = None
     ) -> None:
         self.code = code
-        self.status, default_message = _ERRORS[code]
-        self.message = message or default_message
+        self.status = status
+        self.message = message
         self.headers = dict(headers or {})
-        super().__init__(f"{code}: {self.message}")
+        super().__init__(f"{code}: {message}")
+
+
+class S3Error(RequestError):
+    def __init__(
+        self, code: str, message: str | None = None, headers: Mapping[str, str] | None = None
+    ) -> None:
+        status, default_message = _S3_ERRORS[code]
+        super().__init__(code, status, message or default_message, headers)
+
+
+class IAMError(RequestError):
+    def __init__(self, code: str, message: str) -> None:
+        super().__init__(code, _IAM_ERRORS[code], message)
