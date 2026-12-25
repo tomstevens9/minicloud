@@ -10,6 +10,12 @@ from minicloud.gateway.errors import S3Error
 
 _NAMESPACE = "http://s3.amazonaws.com/doc/2006-03-01/"
 
+# Limits on what a request can make the parser hold in memory. The largest valid request deletes
+# 1,000 objects, each described by a handful of elements.
+_MAX_ELEMENTS = 10_000
+# The most of one tag or piece of text to wait for. The document is parsed in steps of this size.
+_MAX_PENDING = 64 * 1024
+
 type Content = str | int | bool | list[tuple[str, Content]]
 
 
@@ -54,8 +60,13 @@ def parse(document: bytes, root_name: str) -> Element:
     """Parse a request body, ignoring namespaces."""
     top = Element("")
     open_elements = [top]
+    count = 0
 
     def start(name: str, _attributes: dict[str, str]) -> None:
+        nonlocal count
+        count += 1
+        if count > _MAX_ELEMENTS:
+            raise S3Error("MalformedXML")
         element = Element(name.rpartition(" ")[2])
         open_elements[-1].children.append(element)
         open_elements.append(element)
@@ -77,8 +88,14 @@ def parse(document: bytes, root_name: str) -> Element:
     parser.CharacterDataHandler = text
     parser.StartDoctypeDeclHandler = refuse_doctype
     try:
-        parser.Parse(document, True)
-    except expat.ExpatError:
+        for position in range(0, len(document), _MAX_PENDING):
+            piece = document[position : position + _MAX_PENDING]
+            parser.Parse(piece, False)
+            if position + len(piece) - parser.CurrentByteIndex > _MAX_PENDING:
+                raise S3Error("MalformedXML")
+        parser.Parse(b"", True)
+    # The last two are for encodings that are unknown or not supported.
+    except (expat.ExpatError, LookupError, ValueError):
         raise S3Error("MalformedXML") from None
 
     [root] = top.children
