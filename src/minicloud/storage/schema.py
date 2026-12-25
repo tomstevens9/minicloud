@@ -88,4 +88,7 @@ STEPS = [
     # Milestone 4 can back up a running server, which waits to remove files until the backup is
     # done. A server from milestone 3 would not wait, so it must refuse the data.
     "",
+    # Milestone 5 added the functions component. A server from milestone 4 would leave functions out
+    # of its backups without saying so, so it must refuse the data.
+    "",
 ]

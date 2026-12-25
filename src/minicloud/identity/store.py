@@ -47,6 +47,9 @@ class Identity:
 
     def __init__(self, admin: AccessKey, directory: Path) -> None:
         self._admin = admin
+        # Temporary keys, and the ID of the role that each one belongs to. Keeping them only in
+        # memory means that none outlives the server.
+        self._sessions: dict[str, tuple[AccessKey, str]] = {}
         directory.mkdir(parents=True, exist_ok=True)
         self._database = Database(directory / DATABASE, schema.STEPS)
 
@@ -62,6 +65,9 @@ class Identity:
     def find_access_key(self, access_key_id: str) -> AccessKey | None:
         if access_key_id == self._admin.id:
             return self._admin
+        session = self._sessions.get(access_key_id)
+        if session is not None:
+            return session[0]
         with self._database.transaction() as database:
             row = database.execute(
                 "SELECT access_keys.id, secret, name FROM access_keys "
@@ -75,13 +81,29 @@ class Identity:
         if caller == self._admin:
             return True
         # Starting from the key means that one deleted since it was checked allows nothing.
+        if caller.token is not None:
+            _, role = self._sessions.get(caller.id, (None, ""))
+            query, parameter = "SELECT document FROM policies WHERE entity = ?", role
+        else:
+            query = "SELECT document FROM policies JOIN access_keys ON entity = user WHERE id = ?"
+            parameter = caller.id
         with self._database.transaction() as database:
-            rows = database.execute(
-                "SELECT document FROM policies JOIN access_keys ON entity = user WHERE id = ?",
-                (caller.id,),
-            ).fetchall()
+            rows = database.execute(query, (parameter,)).fetchall()
         statements = [statement for (document,) in rows for statement in _parse_policy(document)]
         return policy.is_allowed(statements, action, resource)
+
+    # Temporary keys
+
+    def start_session(self, role: str) -> AccessKey:
+        """A key that may do what the role may, until the session ends."""
+        entity = self.get_entity(Kind.ROLE, role)
+        # AWS's temporary keys start with this too.
+        key = AccessKey(_new_id("ASIA"), secrets.token_urlsafe(30), token=secrets.token_urlsafe(60))
+        self._sessions[key.id] = (key, entity.id)
+        return key
+
+    def end_session(self, key: AccessKey) -> None:
+        self._sessions.pop(key.id, None)
 
     # Users and roles
 

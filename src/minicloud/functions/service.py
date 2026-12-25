@@ -1,0 +1,241 @@
+"""The functions component as the others see it: the store, and running what is in it."""
+
+import asyncio
+import base64
+import hashlib
+import json
+import uuid
+from collections.abc import Sequence
+from pathlib import Path
+
+from starlette.concurrency import run_in_threadpool
+
+from minicloud.functions.errors import FunctionsUnavailable, RoleNotUsable
+from minicloud.functions.image import IMAGE, require_image
+from minicloud.functions.models import Function, Outcome, Page, Settings
+from minicloud.functions.podman import OutputTooLong, podman, program, remove, run_container
+from minicloud.functions.settings import MAX_EVENT, RUNTIME
+from minicloud.functions.store import Store
+from minicloud.identity import AccessKey, EntityNotFound, Identity
+
+_SOURCES = Path(__file__).parent
+_SUPERVISOR = (_SOURCES / "supervisor.py").read_text()
+_WORKER = (_SOURCES / "worker.py").read_text()
+
+# In the container.
+_CODE = "/var/task"
+_API_SOCKET = "/run/minicloud-api"
+_API_PORT = 9000
+_USER = 1000
+
+_MAX_PROCESSES = 256
+_TEMPORARY_FILES = "512m"
+
+# The supervisor stops a function in time. If it can't, the server does after this much longer,
+# which allows for starting the container on a busy machine and importing the function's modules.
+_EXTRA_SECONDS = 40
+_MAX_HEADER = 64 * 1024
+
+
+class Functions:
+    """Methods that are not `async` may block on the disk, and are safe to use from threads."""
+
+    def __init__(
+        self, directory: Path, identity: Identity, region: str, api_socket: Path, min_free: int = 0
+    ) -> None:
+        """Containers use the API through `api_socket`. Something else has to listen on it."""
+        self._store = Store(directory, min_free)
+        self._identity = identity
+        self._region = region
+        self._api_socket = api_socket
+        # Says which containers are this server's. Others may be running on the same machine.
+        self._id = hashlib.sha256(bytes(directory.resolve())).hexdigest()[:32]
+
+    def close(self) -> None:
+        self._store.close()
+
+    def check(self) -> None:
+        """Raise an exception unless this component can work. It can without running functions."""
+        self._store.check()
+
+    def create(self, name: str, settings: Settings, code: bytes) -> Function:
+        return self._store.create(name, settings, code)
+
+    def get(self, name: str) -> Function:
+        return self._store.get(name)
+
+    def list_functions(self, *, after: str = "", limit: int) -> Page[Function]:
+        """List functions whose names sort after `after`."""
+        return self._store.list_functions(after=after, limit=limit)
+
+    def update_code(self, name: str, code: bytes) -> Function:
+        return self._store.update_code(name, code)
+
+    def delete(self, name: str) -> None:
+        self._store.delete(name)
+
+    async def remove_containers(self) -> None:
+        """Remove all containers of this server, such as those left when one was killed."""
+        if not await run_in_threadpool(self._store.has_functions):
+            return
+        try:
+            program()
+        except FunctionsUnavailable:
+            return
+        listing = await podman(
+            "ps", "--all", "--quiet", "--filter", f"label=minicloud.server={self._id}"
+        )
+        await remove(listing.split())
+
+    async def invoke(self, name: str, arn: str, event: bytes, request_id: str) -> Outcome:
+        """Run a function in a new container. `event` must be JSON."""
+        function, code = await run_in_threadpool(self._store.hold, name)
+        try:
+            directory = await run_in_threadpool(self._store.code.unpacked, code)
+            try:
+                session = await run_in_threadpool(
+                    self._identity.start_session, function.settings.role
+                )
+            except EntityNotFound:
+                raise RoleNotUsable("The function's role no longer exists.") from None
+            try:
+                return await self._run(function, arn, directory, session, event, request_id)
+            finally:
+                # The credentials are of no use to anyone from now on.
+                self._identity.end_session(session)
+        finally:
+            await asyncio.shield(run_in_threadpool(self._store.code.let_go, code))
+
+    async def _run(
+        self,
+        function: Function,
+        arn: str,
+        code: Path,
+        session: AccessKey,
+        event: bytes,
+        request_id: str,
+    ) -> Outcome:
+        settings = function.settings
+        # Passed as input, because every user of the machine can see a program's arguments.
+        task = {
+            "memory": settings.memory * 1024 * 1024,
+            "timeout": settings.timeout,
+            "max_payload": MAX_EVENT,
+            "request_id": request_id,
+            "api_socket": _API_SOCKET,
+            "api_port": _API_PORT,
+            "environment": self._environment(function, session),
+            "worker_source": _WORKER,
+            "worker": {
+                "handler": settings.handler,
+                "timeout": settings.timeout,
+                "context": {
+                    "function_name": function.name,
+                    "function_version": "$LATEST",
+                    "invoked_function_arn": arn,
+                    "memory_limit_in_mb": str(settings.memory),
+                    "aws_request_id": request_id,
+                    "log_group_name": f"/aws/lambda/{function.name}",
+                    "log_stream_name": request_id,
+                    "identity": None,
+                    "client_context": None,
+                },
+            },
+        }
+        try:
+            return await self._start(
+                function, code, json.dumps(task).encode() + b"\n" + event, request_id
+            )
+        except FunctionsUnavailable:
+            # Podman's own message about this isn't much help.
+            await require_image()
+            raise
+
+    async def _start(self, function: Function, code: Path, task: bytes, request_id: str) -> Outcome:
+        try:
+            async with asyncio.timeout(function.settings.timeout + _EXTRA_SECONDS):
+                finished = await run_container(
+                    f"minicloud-{uuid.uuid4().hex}",
+                    self._options(function, code),
+                    [IMAGE, "python", "-I", "-c", _SUPERVISOR],
+                    task,
+                    MAX_EVENT + _MAX_HEADER,
+                )
+        except TimeoutError:
+            message = f"Task timed out after {function.settings.timeout:.2f} seconds"
+            return _failure("Sandbox.Timedout", message, request_id)
+        except OutputTooLong:
+            # Only a function that interferes with the supervisor can do this.
+            return _failure("Runtime.ExitError", "Runtime gave no valid response", request_id)
+        header, _, payload = finished.output.partition(b"\n")
+        try:
+            answer = json.loads(header)
+            if not answer["limited"]:
+                raise FunctionsUnavailable(
+                    "Podman ignores the limits on containers. In a systemd service, it needs "
+                    "Delegate=yes and DelegateSubgroup="
+                )
+            return Outcome(payload, bool(answer["failed"]), base64.b64decode(answer["log"]))
+        except (ValueError, KeyError, TypeError):
+            # The supervisor was killed, most likely because the container ran out of memory.
+            status = "signal: killed" if finished.status == 137 else "no response"
+            return _failure("Runtime.ExitError", f"Runtime exited with error: {status}", request_id)
+
+    def _options(self, function: Function, code: Path) -> Sequence[str]:
+        memory = f"{function.settings.memory}m"
+        return [
+            f"--label=minicloud.function={function.name}",
+            f"--label=minicloud.server={self._id}",
+            "--pull=never",
+            # The end of the log comes with the answer. Podman would keep all of it on the disk.
+            "--log-driver=none",
+            "--http-proxy=false",
+            "--network=none",
+            f"--user={_USER}:{_USER}",
+            "--cap-drop=all",
+            "--security-opt=no-new-privileges",
+            "--read-only",
+            "--read-only-tmpfs=false",
+            f"--tmpfs=/tmp:rw,nosuid,nodev,mode=1777,size={_TEMPORARY_FILES}",
+            f"--memory={memory}",
+            # Memory and swap together, so this allows no swap.
+            f"--memory-swap={memory}",
+            f"--pids-limit={_MAX_PROCESSES}",
+            "--cpus=1",
+            f"--workdir={_CODE}",
+            f"--mount={_mount(code, _CODE)}",
+            f"--mount={_mount(self._api_socket, _API_SOCKET)}",
+        ]
+
+    def _environment(self, function: Function, session: AccessKey) -> dict[str, str]:
+        settings = function.settings
+        return {
+            "PATH": "/usr/local/bin:/usr/local/sbin:/usr/sbin:/usr/bin:/sbin:/bin",
+            "LANG": "C.UTF-8",
+            "TZ": ":UTC",
+            "AWS_ENDPOINT_URL": f"http://127.0.0.1:{_API_PORT}",
+            **settings.environment,
+            "_HANDLER": settings.handler,
+            "AWS_ACCESS_KEY_ID": session.id,
+            "AWS_SECRET_ACCESS_KEY": session.secret,
+            "AWS_SESSION_TOKEN": session.token or "",
+            "AWS_REGION": self._region,
+            "AWS_DEFAULT_REGION": self._region,
+            "AWS_EXECUTION_ENV": f"AWS_Lambda_{RUNTIME}",
+            "AWS_LAMBDA_FUNCTION_NAME": function.name,
+            "AWS_LAMBDA_FUNCTION_VERSION": "$LATEST",
+            "AWS_LAMBDA_FUNCTION_MEMORY_SIZE": str(settings.memory),
+            "LAMBDA_TASK_ROOT": _CODE,
+        }
+
+
+def _failure(error_type: str, message: str, request_id: str) -> Outcome:
+    message = f"RequestId: {request_id} Error: {message}"
+    payload = json.dumps({"errorType": error_type, "errorMessage": message}).encode()
+    return Outcome(payload, True, f"{message}\n".encode())
+
+
+def _mount(source: Path, target: str) -> str:
+    """Podman reads this as a line of CSV, so any path is safe in quotation marks."""
+    quoted = str(source.absolute()).replace('"', '""')
+    return f'type=bind,"source={quoted}",target={target},readonly'

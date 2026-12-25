@@ -157,6 +157,15 @@ An unsupported operation or setting returns an error. It never silently succeeds
 - A role can be trusted only by `lambda.amazonaws.com`, because nothing else can use one. Any other trust policy is refused as malformed.
 - Valid policies that use `Condition`, `NotAction`, `NotResource` or a policy variable, such as `${aws:username}`, are refused as malformed.
 - A wildcard in a policy's ARN never matches past a colon, except in the last part of the ARN. AWS says that one at the end of any part can. That would let a key in one bucket be named so that it matches a policy meant for another.
+- Functions run only on `python3.14`, and their code must be in the request rather than in S3. GetFunction doesn't return a link to download it.
+- Functions have no descriptions, tags, layers, versions, aliases or revision IDs. Asking for any of these, or for UpdateFunctionConfiguration or an asynchronous or dry-run invocation, returns `NotImplemented`, which is not a Lambda error in AWS.
+- A function gets at most one CPU, whatever its memory. AWS gives more CPU to functions with more memory.
+- A function may have 256 processes and threads. AWS allows 1,024.
+- Files in `/tmp` count towards a function's memory.
+- A function's credentials stop working when the invocation ends. In AWS they last for hours.
+- A function's log has no `START`, `END` and `REPORT` lines, and only its last 4 KB is returned. Nothing keeps the rest yet.
+- A function whose modules take more than 10 seconds to import fails. AWS tries again, with the function's own timeout.
+- A zip file may have 50,000 entries, which may only be files and directories, not symbolic links.
 - IAM requests must be a POST with the parameters in the body. AWS also accepts them in the URL.
 
 ## Facts to build on
@@ -191,6 +200,9 @@ Signature Version 4 needs the original secret key, so access keys can't be store
   - The systemd unit can't have `NoNewPrivileges` or an empty `CapabilityBoundingSet`. Podman needs `newuidmap`, which is a setuid program.
   - In a system service, Podman silently ignores the limits on memory and processes unless the unit has `Delegate=yes` and `DelegateSubgroup=`. The server must check that limits work, and refuse to run functions if they don't.
   - Functions need more installation steps than the rest of the server, so they are optional. Without Podman, everything else still works.
+- **A supervisor in each container.** It is the container's first process, and starts the handler in another. It stops the handler after the timeout, keeps the end of its log, and relays API requests from a local port, because `boto3` can't use a Unix socket. It also checks that the limits apply before the handler starts. The server passes its source to the container, so the image holds only Python and `boto3`, and rarely needs rebuilding.
+- **Secrets reach a container as input.** Any user of the machine can read a program's arguments, and Podman stores a container's environment variables on the disk.
+- **Lambda error codes and types:** AWS's documentation doesn't say what a wrong signature, a damaged zip file, a reserved environment variable or an unusable handler gives. We return `InvalidSignatureException`, `InvalidParameterValueException` for the next two, and the types `Runtime.ImportModuleError`, `Runtime.HandlerNotFound` and `Runtime.MarshalError`. Running out of memory is a `Runtime.ExitError` with `signal: killed`. None of these has been checked against real AWS.
 - **Containers have no network.** They reach the API port through a Unix socket, which is the only thing from the host that is mounted besides the function's code. Podman's own networks reach the internet, or need a recent version to block it.
 
 ## Decisions still open

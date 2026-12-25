@@ -4,6 +4,7 @@ import asyncio
 import base64
 import hashlib
 from collections.abc import Awaitable, Callable, Iterator
+from contextlib import contextmanager
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from urllib.parse import unquote
@@ -14,6 +15,7 @@ from botocore.awsrequest import AWSRequest
 from botocore.credentials import Credentials
 from starlette.types import Message
 
+from minicloud.functions import Functions
 from minicloud.gateway import Gateway
 from minicloud.gateway.xml import parse
 from minicloud.identity import AccessKey, Identity
@@ -41,6 +43,17 @@ def identity(tmp_path: Path) -> Iterator[Identity]:
     identity = Identity(ADMIN, tmp_path / "identity")
     yield identity
     identity.close()
+
+
+@contextmanager
+def make_gateway(identity: Identity, storage: Storage) -> Iterator[Gateway]:
+    """A gateway with no functions."""
+    with TemporaryDirectory() as directory:
+        functions = Functions(Path(directory), identity, REGION, Path(directory, "api"))
+        try:
+            yield Gateway(identity, storage, functions, REGION)
+        finally:
+            functions.close()
 
 
 def put(storage: Storage, *keys: str) -> None:
@@ -110,8 +123,8 @@ def call_signed(
         return {"type": "http.request", "body": waiting.pop(), "more_body": False}
 
     def send(identity: Identity) -> tuple[int, str]:
-        gateway = Gateway(identity, storage, REGION)
-        status, _, text = call(gateway, method, path, dict(request.headers.items()), receive)
+        with make_gateway(identity, storage) as gateway:
+            status, _, text = call(gateway, method, path, dict(request.headers.items()), receive)
         return status, text
 
     if identity is not None:
@@ -140,9 +153,9 @@ def test_refusal_does_not_wait_for_an_endless_body(
         assert received < 5000, "the server is still reading"
         return {"type": "http.request", "body": b"x" * 1024, "more_body": True}
 
-    gateway = Gateway(identity, storage, REGION)
     headers = {"Host": "localhost", "Transfer-Encoding": "chunked", **authorization}
-    status, response_headers, _ = call(gateway, "PUT", "/bucket/key", headers, receive)
+    with make_gateway(identity, storage) as gateway:
+        status, response_headers, _ = call(gateway, "PUT", "/bucket/key", headers, receive)
 
     assert status == (400 if authorization else 403)
     # Otherwise the rest of the body would be mistaken for the next request.
@@ -150,7 +163,7 @@ def test_refusal_does_not_wait_for_an_endless_body(
 
 
 def test_requests_for_other_services_are_refused(storage: Storage) -> None:
-    status, body = call_signed(storage, "GET", "/", service="lambda")
+    status, body = call_signed(storage, "GET", "/", service="sqs")
 
     assert status == 501
     assert "<Code>NotImplemented</Code>" in body
@@ -477,9 +490,8 @@ def test_iam_request_with_malformed_authorization_is_refused(
     async def receive() -> Message:
         return {"type": "http.request", "body": b"", "more_body": False}
 
-    status, _, body = call(
-        Gateway(identity, storage, REGION), "POST", "/", {"Authorization": authorization}, receive
-    )
+    with make_gateway(identity, storage) as gateway:
+        status, _, body = call(gateway, "POST", "/", {"Authorization": authorization}, receive)
 
     assert status == 400
     [error, _request_id] = parse(body.encode(), "ErrorResponse")

@@ -15,7 +15,7 @@ from pathlib import Path
 from types import TracebackType
 from typing import BinaryIO, Self
 
-from minicloud.storage.backup_lock import BackupLock
+from minicloud.backup_lock import BackupLock
 from minicloud.storage.models import Digests
 from minicloud.storage.space import Reservation, Space, full_disk_refused
 

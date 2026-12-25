@@ -11,16 +11,18 @@ history. Keep this file short: replace what is out of date, don't add a diary.
 | 2. Multipart uploads | Done, reviewed and merged into `main` |
 | 3. Identity | Done, reviewed and merged into `main` |
 | 4. Deployment | Done, reviewed and merged into `main` |
-| 5. Functions | **In progress** on `milestone-5-functions`. The acceptance tests are written and wait for review |
-| 6. Events | Not started |
+| 5. Functions | Done on `milestone-5-functions`, waiting for review and merge |
+| 6. Events | **Next.** Not started |
 | 7. Schedules | Not started |
 | 8. Console and doc site | Not started |
 
 ## Next step
 
-1. A human reviews the acceptance tests for milestone 5: the `test_function*.py` files, and the
-   additions to `conftest.py`. They fail until functions are implemented.
-2. Implement the milestone. "Decisions made" in `SPEC.md` says how containers run.
+1. Review `milestone-5-functions` with the `review-branch` skill, and merge it.
+2. Check on GitHub that its test machines let Podman limit containers. That has only been tried on
+   the development machine and in a Debian container.
+3. On a new branch, change the current milestone in `CLAUDE.md` to 6.
+4. Write the acceptance tests for milestone 6, and stop for a human to review them.
 
 ## Known gaps
 
@@ -36,11 +38,17 @@ history. Keep this file short: replace what is out of date, don't add a diary.
 - AWS says that keys such as `../up` are not valid, but not which error they get. We return
   `InvalidURI`, which has not been checked against real S3.
 - Some IAM error codes have not been checked against real AWS. See "Decisions made" in `SPEC.md`.
-- A role's policies are stored and checked, but nothing uses them until milestone 5.
+- Nothing limits how many functions run at once, so many invocations together could use up the
+  machine's memory. Decide on a limit before milestone 6, when uploads start functions.
+- The end of a function's log is lost if the supervisor itself is killed. The server then still
+  reports an error.
+- Functions have only been tried on Ubuntu 26.04 and Debian 13. SELinux, as on Fedora, may stop
+  containers from reading the code or using the API.
 
 ## Working on this machine
 
-- The tests in `test_installation.py` need Podman and the internet.
+- The tests in `test_installation.py` and `test_function*.py` need Podman, and the internet at least
+  once.
 - `uv` is in `~/.local/bin`, which may not be on the `PATH`. Without it, `make check` fails with a
   misleading "Formatting: run 'make fix'".
 - `/tmp` is a small RAM disk with a quota, so the 1 GB transfer test can fail with "Disk quota

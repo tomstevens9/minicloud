@@ -1,4 +1,6 @@
-"""Stops object files from being removed while a backup, which is another process, copies them.
+"""Stops files from being removed while a backup, which is another process, copies them.
+
+For any component that keeps files. Each has a lock of its own.
 
 A backup holds the lock from before it reads the database until it has copied the last file. The
 server holds it, shared, while it removes files. If it can't have it, the files wait.

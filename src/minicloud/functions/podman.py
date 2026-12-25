@@ -1,0 +1,132 @@
+"""Runs containers with rootless Podman. See "Decisions made" in SPEC.md.
+
+Podman is a program rather than a server, so each container is a child process of this one.
+"""
+
+import asyncio
+import os
+import shutil
+from asyncio.subprocess import DEVNULL, PIPE, Process
+from collections.abc import Mapping, Sequence
+from contextlib import suppress
+from dataclasses import dataclass
+
+from minicloud.functions.errors import FunctionsUnavailable
+
+# What Podman says about a problem of its own, instead of the container's exit status.
+_PODMAN_FAILED = 125
+_MAX_ERROR = 64 * 1024
+_CHUNK = 64 * 1024
+
+
+@dataclass(frozen=True)
+class Finished:
+    status: int
+    output: bytes
+    error: str
+
+
+class OutputTooLong(Exception):
+    """A container wrote more than it may."""
+
+
+def program() -> str:
+    path = shutil.which("podman")
+    if path is None:
+        raise FunctionsUnavailable("Podman is not installed")
+    return path
+
+
+async def podman(*arguments: str) -> str:
+    """Run a command that should succeed, and return what it prints."""
+    process = await _start(arguments, stdin=DEVNULL)
+    output, error = await process.communicate()
+    if process.returncode:
+        raise FunctionsUnavailable(
+            f"podman {arguments[0]} failed: {error.decode(errors='replace')}"
+        )
+    return output.decode()
+
+
+async def run_container(
+    name: str, options: Sequence[str], command: Sequence[str], data: bytes, max_output: int
+) -> Finished:
+    """Run a container until it ends, giving it `data` as its input.
+
+    However this is left, the container is removed.
+    """
+    arguments = ["run", "--rm", "--interactive", f"--name={name}", *options, *command]
+    process = await _start(arguments, stdin=PIPE)
+    try:
+        _, output, error = await asyncio.gather(
+            _write(_opened(process.stdin), data),
+            _read(_opened(process.stdout), max_output),
+            _read_start(_opened(process.stderr)),
+        )
+        status = await process.wait()
+    except BaseException:
+        if process.returncode is None:
+            process.kill()
+        # Another task, so that it still happens if this one is cancelled again.
+        await asyncio.shield(remove([name]))
+        raise
+    message = error.decode(errors="replace").strip()
+    if status == _PODMAN_FAILED:
+        raise FunctionsUnavailable(f"podman run failed: {message}")
+    return Finished(status, output, message)
+
+
+async def remove(names: Sequence[str]) -> None:
+    """Remove containers, whether or not they are running or have gone already."""
+    if names:
+        await podman("rm", "--force", "--ignore", "--time=0", *names)
+
+
+async def _start(arguments: Sequence[str], *, stdin: int) -> Process:
+    return await asyncio.create_subprocess_exec(
+        program(),
+        *arguments,
+        stdin=stdin,
+        stdout=PIPE,
+        stderr=PIPE,
+        env=_environment(os.environ),
+        # Podman refuses to start in a directory that it can't read.
+        cwd="/",
+        # Ctrl+C is for the server, which then stops the containers itself.
+        start_new_session=True,
+    )
+
+
+def _environment(own: Mapping[str, str]) -> dict[str, str]:
+    """Podman has no use for the server's settings, which include the admin's secret."""
+    return {name: value for name, value in own.items() if not name.startswith("MINICLOUD_")}
+
+
+def _opened[T](pipe: T | None) -> T:
+    if pipe is None:
+        raise RuntimeError("the process was started without this pipe")
+    return pipe
+
+
+async def _write(stream: asyncio.StreamWriter, data: bytes) -> None:
+    # If the container ends early, how it ended says more than this error.
+    with suppress(BrokenPipeError, ConnectionResetError):
+        stream.write(data)
+        await stream.drain()
+    stream.close()
+
+
+async def _read(stream: asyncio.StreamReader, limit: int) -> bytes:
+    data = bytearray()
+    while chunk := await stream.read(_CHUNK):
+        data += chunk
+        if len(data) > limit:
+            raise OutputTooLong
+    return bytes(data)
+
+
+async def _read_start(stream: asyncio.StreamReader) -> bytes:
+    data = bytearray()
+    while chunk := await stream.read(_CHUNK):
+        data += chunk[: _MAX_ERROR - len(data)]
+    return bytes(data)

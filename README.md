@@ -1,6 +1,6 @@
 # Mini cloud
 
-AWS-compatible object storage, with users and permissions, that runs on one Linux machine. You use it with AWS's own tools, such as `boto3`, pointed at your own server. Functions and a web console are planned: see [SPEC.md](SPEC.md) for the scope and [PROGRESS.md](PROGRESS.md) for what works today.
+AWS-compatible object storage and functions, with users and permissions, that run on one Linux machine. You use it with AWS's own tools, such as `boto3`, pointed at your own server. Triggers, schedules and a web console are planned: see [SPEC.md](SPEC.md) for the scope and [PROGRESS.md](PROGRESS.md) for what works today.
 
 It is still being built, and must not be exposed to the internet. To run it as a service, back it up and upgrade it, follow the [operations guide](docs/operations.md).
 
@@ -96,6 +96,86 @@ It prints the user's access key and secret. The secret can't be shown again. Cha
 - Someone who may read objects but not list the bucket gets "access denied" for an object that doesn't exist.
 - Access keys are stored unencrypted, because checking signatures needs the secret. Only the server's user can read the data directory and its backups. Keep it that way for any copies.
 
+## Functions
+
+A function is Python code that the server runs when you ask it to, in a container of its own. This is like AWS Lambda.
+
+You need [Podman](https://podman.io/docs/installation) 5 or later, set up to run without root, which is usual when a distribution installs it. Build the image that functions run in, once. It needs the internet:
+
+```bash
+uv run python -m minicloud build-runtime
+```
+
+This deploys a function that counts the objects in the `photos` bucket from the quickstart, and runs it. Save it as `function.py`, and run it like `example.py`:
+
+```python
+import io
+import json
+import os
+import zipfile
+
+import boto3
+
+settings = {
+    "endpoint_url": "http://127.0.0.1:9000",
+    "region_name": "home-1",
+    "aws_access_key_id": os.environ["MINICLOUD_ADMIN_ACCESS_KEY_ID"],
+    "aws_secret_access_key": os.environ["MINICLOUD_ADMIN_SECRET_ACCESS_KEY"],
+}
+iam = boto3.client("iam", **settings)
+functions = boto3.client("lambda", **settings)
+
+# The function may do only what this role allows.
+trust = {
+    "Effect": "Allow",
+    "Principal": {"Service": "lambda.amazonaws.com"},
+    "Action": "sts:AssumeRole",
+}
+allow = {"Effect": "Allow", "Action": "s3:ListBucket", "Resource": "arn:aws:s3:::photos"}
+role = iam.create_role(
+    RoleName="count-objects",
+    AssumeRolePolicyDocument=json.dumps({"Version": "2012-10-17", "Statement": [trust]}),
+)
+iam.put_role_policy(
+    RoleName="count-objects",
+    PolicyName="list-photos",
+    PolicyDocument=json.dumps({"Version": "2012-10-17", "Statement": [allow]}),
+)
+
+code = """
+import boto3
+
+def handler(event, context):
+    s3 = boto3.client("s3")
+    return s3.list_objects_v2(Bucket=event["bucket"])["KeyCount"]
+"""
+buffer = io.BytesIO()
+with zipfile.ZipFile(buffer, "w") as archive:
+    archive.writestr("main.py", code)
+functions.create_function(
+    FunctionName="count-objects",
+    Runtime="python3.14",
+    Role=role["Role"]["Arn"],
+    Handler="main.handler",
+    Timeout=10,
+    Code={"ZipFile": buffer.getvalue()},
+)
+
+response = functions.invoke(FunctionName="count-objects", Payload=json.dumps({"bucket": "photos"}))
+print(response["Payload"].read().decode())
+```
+
+It prints `1`.
+
+- In a function, `boto3` needs no settings. It uses temporary credentials for the function's role, which stop working when the invocation ends.
+- A function can reach this server's API and nothing else: not the internet, nor other programs on the machine. Put any packages it needs, other than `boto3`, in the zip file.
+- If the handler fails, the response still has status 200. Check whether it has `FunctionError`. With `LogType="Tail"`, it also has the end of the function's log. The rest of the log isn't kept.
+- Each invocation starts a new container, which takes about half a second. Nothing is left in memory or in `/tmp` for the next one.
+- `Timeout` is 3 seconds unless you set it, and can be up to 1,800. Your client may give up sooner: `boto3` waits 60 seconds.
+- `MemorySize` is 128 MB unless you set it. Files in `/tmp` count towards it, and may have 512 MB in total.
+- Someone who may create functions also needs `iam:PassRole` for the function's role. Someone who may update a function's code can do whatever its role allows.
+- Environment variables are stored unencrypted, like access keys, and anyone who may use `lambda:GetFunction` can read them.
+
 ## Settings
 
 | Setting | Default | Meaning |
@@ -115,7 +195,7 @@ A newer server upgrades the data directory when it starts. After that, older ser
 
 ## Supported operations
 
-S3 and IAM are supported so far. Anything not listed here returns an error, and never silently succeeds.
+S3, IAM and Lambda are supported so far. Anything not listed here returns an error, and never silently succeeds.
 
 ### S3
 
@@ -137,9 +217,18 @@ CRC32 is the only additional checksum supported, and it is what `boto3` sends by
 |---|---|
 | CreateUser, GetUser, ListUsers, DeleteUser | Delete a user's access keys and policies first |
 | CreateAccessKey, ListAccessKeys, DeleteAccessKey | Up to two for each user |
-| CreateRole, GetRole, ListRoles, DeleteRole | Only `lambda.amazonaws.com` can be trusted. Nothing can use a role until functions are supported |
+| CreateRole, GetRole, ListRoles, DeleteRole | Only `lambda.amazonaws.com` can be trusted |
 | PutUserPolicy, GetUserPolicy, ListUserPolicies, DeleteUserPolicy | Up to 2,048 characters in total for each user |
 | PutRolePolicy, GetRolePolicy, ListRolePolicies, DeleteRolePolicy | Up to 10,240 characters in total for each role |
+
+### Lambda
+
+| Operations | Notes |
+|---|---|
+| CreateFunction | For `python3.14`, with a zip file of up to 50 MB in the request, and 250 MB unpacked. With `Handler`, `Role`, `Timeout`, `MemorySize` and `Environment` |
+| GetFunction, GetFunctionConfiguration, ListFunctions, DeleteFunction | The code can't be downloaded again |
+| UpdateFunctionCode | To change anything else, delete the function and create it again |
+| Invoke | Waits for the result. Up to 6 MB each way |
 
 ## Cleaning up abandoned uploads
 

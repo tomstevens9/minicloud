@@ -23,9 +23,9 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
+from minicloud.backup_lock import BackupLock
 from minicloud.database import Database
 from minicloud.storage import schema
-from minicloud.storage.backup_lock import BackupLock
 from minicloud.storage.errors import (
     BucketExists,
     BucketNotEmpty,

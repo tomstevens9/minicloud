@@ -33,6 +33,8 @@ class AccessKey:
     secret: str = field(repr=False)
     user: str | None = None
     """The name of the user it belongs to. The configured admin is not a user."""
+    token: str | None = field(default=None, repr=False)
+    """What must be sent along with a temporary key, which belongs to a role."""
 
 
 @dataclass(frozen=True)

@@ -1,7 +1,8 @@
-"""The errors that S3 and IAM report.
+"""The errors that S3, IAM and Lambda report.
 
 https://docs.aws.amazon.com/AmazonS3/latest/API/API_Error.html
 https://docs.aws.amazon.com/IAM/latest/APIReference/CommonErrors.html
+https://docs.aws.amazon.com/lambda/latest/api/CommonErrors.html
 """
 
 from collections.abc import Mapping
@@ -44,6 +45,7 @@ _S3_ERRORS = {
     "InvalidRange": (416, "The requested range cannot be satisfied."),
     "InvalidRequest": (400, "The request is not valid."),
     "InvalidURI": (400, "The specified URI couldn't be parsed."),
+    "InvalidToken": (400, "The provided token is malformed or otherwise invalid."),
     "KeyTooLongError": (400, "Your key is too long."),
     "MalformedXML": (
         400,
@@ -101,6 +103,23 @@ _IAM_ERRORS = {
     "ValidationError": 400,
 }
 
+_LAMBDA_ERRORS = {
+    "AccessDeniedException": 403,
+    "CodeStorageExceededException": 400,
+    "InvalidParameterValueException": 400,
+    "InvalidRequestContentException": 400,
+    # Not in AWS's list of common errors.
+    "InvalidSignatureException": 403,
+    # Not one of AWS's. It is what S3 calls the same thing.
+    "NotImplemented": 501,
+    "RequestEntityTooLargeException": 413,
+    "RequestTooLargeException": 413,
+    "ResourceConflictException": 409,
+    "ResourceNotFoundException": 404,
+    "ServiceException": 500,
+    "UnrecognizedClientException": 403,
+}
+
 
 class RequestError(Exception):
     """A refusal that is reported to the client."""
@@ -126,3 +145,8 @@ class S3Error(RequestError):
 class IAMError(RequestError):
     def __init__(self, code: str, message: str) -> None:
         super().__init__(code, _IAM_ERRORS[code], message)
+
+
+class LambdaError(RequestError):
+    def __init__(self, code: str, message: str) -> None:
+        super().__init__(code, _LAMBDA_ERRORS[code], message)

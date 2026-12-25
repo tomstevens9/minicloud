@@ -85,6 +85,10 @@ def authenticate(
     expected = _signature(request, authorization, timestamp, access_key.secret, body_sha256)
     if not hmac.compare_digest(expected, authorization.signature):
         raise S3Error("SignatureDoesNotMatch")
+    # A temporary key has a token, and no other key may come with one.
+    token = request.header("x-amz-security-token") or ""
+    if not hmac.compare_digest(token.encode(), (access_key.token or "").encode()):
+        raise S3Error("InvalidToken")
     return access_key
 
 
@@ -142,7 +146,11 @@ def _signature(
     body_sha256: str,
 ) -> str:
     scope = f"{authorization.date}/{authorization.region}/{authorization.service}/aws4_request"
-    canonical_request = _canonical_request(request, authorization.signed_headers, body_sha256)
+    path = quote(unquote_to_bytes(request.raw_path), safe="/")
+    if authorization.service != "s3":
+        # Only S3's paths are encoded once. This shows for a function's ARN, which has colons.
+        path = quote(path, safe="/")
+    canonical_request = _canonical_request(request, path, authorization.signed_headers, body_sha256)
     string_to_sign = "\n".join(
         [_ALGORITHM, timestamp, scope, hashlib.sha256(canonical_request).hexdigest()]
     )
@@ -153,9 +161,8 @@ def _signature(
 
 
 def _canonical_request(
-    request: SignedRequest, signed_headers: Sequence[str], body_sha256: str
+    request: SignedRequest, path: str, signed_headers: Sequence[str], body_sha256: str
 ) -> bytes:
-    path = quote(unquote_to_bytes(request.raw_path), safe="/")
     parameters = sorted(
         (_encode(name), _encode(value))
         for name, _, value in (
