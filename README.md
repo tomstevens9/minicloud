@@ -1,6 +1,6 @@
 # Mini cloud
 
-AWS-compatible object storage that runs on one Linux machine. You use it with AWS's own tools, such as `boto3`, pointed at your own server. Identity, functions and a web console are planned: see [SPEC.md](SPEC.md) for the scope and [PROGRESS.md](PROGRESS.md) for what works today.
+AWS-compatible object storage, with users and permissions, that runs on one Linux machine. You use it with AWS's own tools, such as `boto3`, pointed at your own server. Functions and a web console are planned: see [SPEC.md](SPEC.md) for the scope and [PROGRESS.md](PROGRESS.md) for what works today.
 
 It is still being built. There is no safe way to back up a running server yet, and it must not be exposed to the internet.
 
@@ -56,6 +56,45 @@ Then run it:
 
 It prints `documents/readme.md` and the file's size, and saves a copy as `copy.md`.
 
+## Users and permissions
+
+The admin's key may do everything, so keep it for setting things up. Give each person or program a user with only the permissions it needs. This creates a user who can read the `photos` bucket from the quickstart, but not change it. Save it as `reader.py`, and run it like `example.py`:
+
+```python
+import json
+import os
+
+import boto3
+
+iam = boto3.client(
+    "iam",
+    endpoint_url="http://127.0.0.1:9000",
+    region_name="home-1",
+    aws_access_key_id=os.environ["MINICLOUD_ADMIN_ACCESS_KEY_ID"],
+    aws_secret_access_key=os.environ["MINICLOUD_ADMIN_SECRET_ACCESS_KEY"],
+)
+
+policy = {
+    "Version": "2012-10-17",
+    "Statement": [
+        {"Effect": "Allow", "Action": "s3:ListBucket", "Resource": "arn:aws:s3:::photos"},
+        {"Effect": "Allow", "Action": "s3:GetObject", "Resource": "arn:aws:s3:::photos/*"},
+    ],
+}
+iam.create_user(UserName="reader")
+iam.put_user_policy(UserName="reader", PolicyName="read-photos", PolicyDocument=json.dumps(policy))
+key = iam.create_access_key(UserName="reader")["AccessKey"]
+print(key["AccessKeyId"], key["SecretAccessKey"])
+```
+
+It prints the user's access key and secret. The secret can't be shown again. Changes to policies and keys take effect immediately.
+
+- A new user has no permissions. A request is allowed if some statement allows it and none denies it.
+- `*` matches any text and `?` any one character, in actions and in ARNs.
+- Policies can contain `Version`, `Statement`, `Sid`, `Effect`, `Action` and `Resource`. One with anything else, such as `Condition`, is refused.
+- Someone who may read objects but not list the bucket gets "access denied" for an object that doesn't exist.
+- Access keys are stored unencrypted, because checking signatures needs the secret. Only the server's user can read the data directory. Keep it that way for any copies.
+
 ## Settings
 
 | Setting | Default | Meaning |
@@ -73,7 +112,9 @@ A newer server upgrades the data directory when it starts. After that, older ser
 
 ## Supported operations
 
-Only S3 is supported so far. Anything not listed here returns an error, and never silently succeeds.
+S3 and IAM are supported so far. Anything not listed here returns an error, and never silently succeeds.
+
+### S3
 
 | Operations | Notes |
 |---|---|
@@ -86,6 +127,16 @@ Only S3 is supported so far. Anything not listed here returns an error, and neve
 | ListMultipartUploads | With prefix and pagination, but not delimiter |
 
 CRC32 is the only additional checksum supported, and it is what `boto3` sends by default. "Differences from AWS" in [SPEC.md](SPEC.md#differences-from-aws) lists where the behaviour is deliberately different.
+
+### IAM
+
+| Operations | Notes |
+|---|---|
+| CreateUser, GetUser, ListUsers, DeleteUser | Delete a user's access keys and policies first |
+| CreateAccessKey, ListAccessKeys, DeleteAccessKey | Up to two for each user |
+| CreateRole, GetRole, ListRoles, DeleteRole | Only `lambda.amazonaws.com` can be trusted. Nothing can use a role until functions are supported |
+| PutUserPolicy, GetUserPolicy, ListUserPolicies, DeleteUserPolicy | Up to 2,048 characters in total for each user |
+| PutRolePolicy, GetRolePolicy, ListRolePolicies, DeleteRolePolicy | Up to 10,240 characters in total for each role |
 
 ## Cleaning up abandoned uploads
 

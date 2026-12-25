@@ -6,11 +6,18 @@ from starlette.concurrency import run_in_threadpool
 from starlette.responses import Response, StreamingResponse
 from starlette.types import Receive, Scope, Send
 
-from minicloud.gateway.call import Call
+from minicloud.gateway.call import Call, arn
 from minicloud.gateway.errors import S3Error
 from minicloud.gateway.ranges import ByteRange, parse_range
 from minicloud.gateway.times import http_date
-from minicloud.storage import Digests, ObjectInfo, ObjectProperties, ObjectReader, Upload
+from minicloud.storage import (
+    Digests,
+    ObjectInfo,
+    ObjectNotFound,
+    ObjectProperties,
+    ObjectReader,
+    Upload,
+)
 
 _METADATA_PREFIX = "x-amz-meta-"
 _DEFAULT_CONTENT_TYPE = "binary/octet-stream"
@@ -70,9 +77,19 @@ async def receive_upload(call: Call, create: Callable[[], Upload]) -> Digests:
     return digests
 
 
+def _find[T](call: Call, look_up: Callable[[str, str], T]) -> T:
+    """Only a caller who could list the bucket is told that an object doesn't exist."""
+    try:
+        return look_up(call.bucket, call.key)
+    except ObjectNotFound:
+        if call.is_allowed("s3:ListBucket", arn(call.bucket)):
+            raise
+        raise S3Error("AccessDenied") from None
+
+
 async def get_object(call: Call) -> Response:
     """https://docs.aws.amazon.com/AmazonS3/latest/API/API_GetObject.html"""
-    info, file = await run_in_threadpool(call.storage.open_object, call.bucket, call.key)
+    info, file = await run_in_threadpool(_find, call, call.storage.open_object)
     try:
         if not _matches(call.header("if-match"), info.etag):
             raise S3Error("PreconditionFailed")
@@ -99,7 +116,7 @@ def _matches(if_match: str | None, etag: str) -> bool:
 
 async def head_object(call: Call) -> Response:
     """https://docs.aws.amazon.com/AmazonS3/latest/API/API_HeadObject.html"""
-    info = await run_in_threadpool(call.storage.get_object_info, call.bucket, call.key)
+    info = await run_in_threadpool(_find, call, call.storage.get_object_info)
     status, headers = _describe(call, info, parse_range(call.header("range"), info.size))
     return Response(status_code=status, headers=headers)
 

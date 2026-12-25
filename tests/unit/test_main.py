@@ -29,13 +29,15 @@ def test_files_are_private_and_every_log_line_is_structured(tmp_path: Path) -> N
     try:
         response = _send(port, b"not HTTP\r\n\r\n")
         paths = [tmp_path / "data", *(tmp_path / "data").rglob("*")]
-        modes = {path.name: stat.S_IMODE(path.stat().st_mode) for path in paths}
+        modes = {
+            str(path.relative_to(tmp_path)): stat.S_IMODE(path.stat().st_mode) for path in paths
+        }
     finally:
         process.terminate()
         output, _ = process.communicate(timeout=10)
 
     assert response.startswith(b"HTTP/1.1 400 ")
-    assert "metadata.sqlite3" in modes
+    assert {"data/storage/metadata.sqlite3", "data/identity/metadata.sqlite3"} <= modes.keys()
     assert {name: oct(mode) for name, mode in modes.items() if mode & 0o077} == {}
     [line] = [json.loads(line) for line in output.splitlines()]
     assert line["message"] == "Invalid HTTP request received."

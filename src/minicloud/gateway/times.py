@@ -1,4 +1,4 @@
-"""The two ways S3 writes times."""
+"""The two ways AWS writes times."""
 
 from datetime import datetime
 from email.utils import format_datetime

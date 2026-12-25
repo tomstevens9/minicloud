@@ -1,4 +1,4 @@
-"""Just enough XML for S3's requests and responses."""
+"""Just enough XML for S3's requests, and the responses of S3 and IAM."""
 
 from __future__ import annotations
 
@@ -9,7 +9,7 @@ from xml.parsers import expat
 
 from minicloud.gateway.errors import S3Error
 
-_NAMESPACE = "http://s3.amazonaws.com/doc/2006-03-01/"
+S3_NAMESPACE = "http://s3.amazonaws.com/doc/2006-03-01/"
 
 # https://www.w3.org/TR/xml/#charsets
 _IMPOSSIBLE = re.compile("[^\t\n\r\u0020-\ud7ff\ue000-\ufffd\U00010000-\U0010ffff]")
@@ -23,9 +23,9 @@ _MAX_PENDING = 64 * 1024
 type Content = str | int | bool | list[tuple[str, Content]]
 
 
-def render(name: str, content: Content, *, namespace: bool = True) -> bytes:
+def render(name: str, content: Content, *, namespace: str | None = S3_NAMESPACE) -> bytes:
     """Render a document. A list of (name, content) pairs becomes child elements."""
-    attributes = f' xmlns="{_NAMESPACE}"' if namespace else ""
+    attributes = f' xmlns="{namespace}"' if namespace else ""
     body = f"<{name}{attributes}>{_render_content(content)}</{name}>"
     return f'<?xml version="1.0" encoding="UTF-8"?>\n{body}'.encode()
 

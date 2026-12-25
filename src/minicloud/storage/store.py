@@ -15,16 +15,16 @@ import hashlib
 import itertools
 import json
 import sqlite3
-import threading
 import time
 import uuid
 import zlib
-from collections.abc import Iterable, Iterator, Sequence
-from contextlib import contextmanager
+from collections.abc import Iterable, Sequence
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
+from minicloud.database import Database
+from minicloud.storage import schema
 from minicloud.storage.errors import (
     BucketExists,
     BucketNotEmpty,
@@ -49,7 +49,6 @@ from minicloud.storage.models import (
     UploadListing,
 )
 from minicloud.storage.names import check_bucket_name, check_key, check_metadata
-from minicloud.storage.schema import open_database
 
 # The smallest that any part except the last may be.
 _MIN_PART = 5 * 1024 * 1024
@@ -84,9 +83,8 @@ class Storage:
             self._lock_file.close()
             raise DataDirectoryInUse from None
 
-        self._lock = threading.Lock()
         try:
-            self._database = open_database(directory / "metadata.sqlite3")
+            self._database = Database(directory / "metadata.sqlite3", schema.STEPS)
         except BaseException:
             self._lock_file.close()
             raise
@@ -94,32 +92,31 @@ class Storage:
         self._remove_leftover_files()
 
     def close(self) -> None:
-        with self._lock:
-            self._database.close()
+        self._database.close()
         self._lock_file.close()
 
     # Buckets
 
     def create_bucket(self, name: str) -> None:
         check_bucket_name(name)
-        with self._transaction() as database:
+        with self._database.transaction() as database:
             try:
                 database.execute("INSERT INTO buckets VALUES (?, ?)", (name, _now()))
             except sqlite3.IntegrityError:
                 raise BucketExists(name) from None
 
     def list_buckets(self) -> list[Bucket]:
-        with self._transaction() as database:
+        with self._database.transaction() as database:
             rows = database.execute("SELECT name, created_at FROM buckets ORDER BY name").fetchall()
         return [Bucket(name, _to_datetime(created_at)) for name, created_at in rows]
 
     def check_bucket(self, name: str) -> None:
         """Raise BucketNotFound unless the bucket exists."""
-        with self._transaction() as database:
+        with self._database.transaction() as database:
             _require_bucket(database, name)
 
     def delete_bucket(self, name: str) -> None:
-        with self._transaction() as database:
+        with self._database.transaction() as database:
             _require_bucket(database, name)
             if database.execute("SELECT 1 FROM objects WHERE bucket = ?", (name,)).fetchone():
                 raise BucketNotEmpty(name)
@@ -145,12 +142,12 @@ class Storage:
 
         It keeps working if the object is replaced or deleted in the meantime.
         """
-        with self._transaction() as database:
+        with self._database.transaction() as database:
             info = _to_info(_find_object(database, bucket, key))
             return info, self._files.open(_object_files(database, bucket, key))
 
     def get_object_info(self, bucket: str, key: str) -> ObjectInfo:
-        with self._transaction() as database:
+        with self._database.transaction() as database:
             return _to_info(_find_object(database, bucket, key))
 
     def list_objects(
@@ -163,7 +160,7 @@ class Storage:
         """
         entries: list[ObjectInfo | str] = []
         start, stop = _key_range(prefix.encode(), delimiter.encode(), after.encode())
-        with self._transaction() as database:
+        with self._database.transaction() as database:
             _require_bucket(database, bucket)
             while limit > 0 and start < stop:
                 # Each pass ends at a common prefix, so that the keys inside it are skipped
@@ -184,7 +181,7 @@ class Storage:
     def delete_objects(self, bucket: str, keys: Iterable[str]) -> None:
         """Delete all the keys or, if this fails, none. Missing keys are not an error."""
         files = []
-        with self._transaction() as database:
+        with self._database.transaction() as database:
             _require_bucket(database, bucket)
             for key in keys:
                 files += _remove_object(database, bucket, key)
@@ -200,7 +197,7 @@ class Storage:
         # exist, so IDs must sort by age. The random part makes them impossible to guess.
         upload_id = f"{time.time_ns():016x}{uuid.uuid4().hex}"
         started_at = _now()
-        with self._transaction() as database:
+        with self._database.transaction() as database:
             _require_bucket(database, bucket)
             database.execute(
                 "INSERT INTO uploads VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
@@ -219,7 +216,7 @@ class Storage:
 
     def create_part(self, bucket: str, key: str, upload_id: str, number: int) -> Upload:
         """Start writing a part. When committed, it replaces any part with the same number."""
-        with self._transaction() as database:
+        with self._database.transaction() as database:
             _find_upload(database, bucket, key, upload_id)
         return self._files.create(
             functools.partial(self._record_part, bucket, key, upload_id, number)
@@ -229,7 +226,7 @@ class Storage:
         self, bucket: str, key: str, upload_id: str, *, after: int = 0, limit: int
     ) -> PartListing:
         """List up to `limit` parts with numbers greater than `after`."""
-        with self._transaction() as database:
+        with self._database.transaction() as database:
             upload = _find_upload(database, bucket, key, upload_id)
             rows = database.execute(
                 "SELECT number, size, md5, crc32, modified_at FROM parts "
@@ -257,7 +254,7 @@ class Storage:
         """
         key, upload_id = after
         start, stop = _key_range(prefix.encode(), b"", key.encode() if upload_id is None else b"")
-        with self._transaction() as database:
+        with self._database.transaction() as database:
             _require_bucket(database, bucket)
             rows = database.execute(
                 "SELECT key, id, keep_crc32, started_at FROM uploads "
@@ -268,7 +265,7 @@ class Storage:
         return UploadListing([_to_upload(row) for row in rows[:limit]], 0 < limit < len(rows))
 
     def abort_upload(self, bucket: str, key: str, upload_id: str) -> None:
-        with self._transaction() as database:
+        with self._database.transaction() as database:
             _find_upload(database, bucket, key, upload_id)
             files = _remove_upload(database, upload_id)
         self._files.remove(files)
@@ -277,7 +274,7 @@ class Storage:
         self, bucket: str, key: str, upload_id: str, parts: Sequence[CompletedPart]
     ) -> ObjectInfo:
         """Make an object of the given parts, and discard any others. If this fails, do nothing."""
-        with self._transaction() as database:
+        with self._database.transaction() as database:
             upload = _find_upload(database, bucket, key, upload_id)
             stored = {
                 number: (file, size, md5, crc32)
@@ -333,7 +330,7 @@ class Storage:
             json.dumps(dict(properties.metadata)),
             _now(),
         )
-        with self._transaction() as database:
+        with self._database.transaction() as database:
             # The bucket may have been deleted during the upload.
             _require_bucket(database, bucket)
             replaced = _replace_object(database, bucket, row, [(file, size)])
@@ -349,7 +346,7 @@ class Storage:
         size: int,
         digests: Digests,
     ) -> None:
-        with self._transaction() as database:
+        with self._database.transaction() as database:
             # The multipart upload may have been completed or aborted in the meantime.
             _find_upload(database, bucket, key, upload_id)
             replaced = database.execute(
@@ -362,23 +359,11 @@ class Storage:
             )
         self._files.remove(old_file for (old_file,) in replaced)
 
-    @contextmanager
-    def _transaction(self) -> Iterator[sqlite3.Connection]:
-        with self._lock:
-            self._database.execute("BEGIN IMMEDIATE")
-            try:
-                yield self._database
-                self._database.execute("COMMIT")
-            except BaseException:
-                # SQLite ends the transaction itself after some errors, such as a full disk.
-                if self._database.in_transaction:
-                    self._database.execute("ROLLBACK")
-                raise
-
     def _remove_leftover_files(self) -> None:
-        rows = self._database.execute(
-            "SELECT file FROM object_files UNION ALL SELECT file FROM parts"
-        )
+        with self._database.transaction() as database:
+            rows = database.execute(
+                "SELECT file FROM object_files UNION ALL SELECT file FROM parts"
+            ).fetchall()
         self._files.remove_all_except({file for (file,) in rows})
 
 

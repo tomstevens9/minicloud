@@ -4,11 +4,13 @@ https://docs.aws.amazon.com/AmazonS3/latest/API/sig-v4-header-based-auth.html
 """
 
 from datetime import UTC, datetime
+from pathlib import Path
+from tempfile import TemporaryDirectory
 
 import pytest
 
 from minicloud.gateway.errors import S3Error
-from minicloud.gateway.signature import SignedRequest, authenticate
+from minicloud.gateway.signature import SignedRequest, authenticate, signed_service
 from minicloud.identity import AccessKey, Identity
 
 KEY = AccessKey("AKIAIOSFODNN7EXAMPLE", "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY")
@@ -73,9 +75,12 @@ EMPTY_PARAMETER = signed(
 
 
 def check(request: SignedRequest, *, region: str = "us-east-1", now: datetime = NOW) -> AccessKey:
-    access_key, service = authenticate(request, Identity(KEY), region, now)
-    assert service == "s3"
-    return access_key
+    with TemporaryDirectory() as directory:
+        identity = Identity(KEY, Path(directory))
+        try:
+            return authenticate(request, identity, region, now)
+        finally:
+            identity.close()
 
 
 @pytest.mark.parametrize(
@@ -89,6 +94,7 @@ def check(request: SignedRequest, *, region: str = "us-east-1", now: datetime = 
 )
 def test_aws_examples_are_accepted(request_: SignedRequest) -> None:
     assert check(request_) == KEY
+    assert signed_service(request_) == "s3"
 
 
 def with_headers(request: SignedRequest, **changes: str) -> SignedRequest:

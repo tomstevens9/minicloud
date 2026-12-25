@@ -28,7 +28,6 @@ from minicloud.storage.models import (
     PartListing,
     UploadListing,
 )
-from minicloud.storage.schema import NewerDataDirectory
 from minicloud.storage.store import DataDirectoryInUse, Storage
 
 __all__ = [
@@ -45,7 +44,6 @@ __all__ = [
     "Listing",
     "MetadataTooLarge",
     "MultipartUpload",
-    "NewerDataDirectory",
     "ObjectInfo",
     "ObjectNotFound",
     "ObjectProperties",
