@@ -187,12 +187,16 @@ Signature Version 4 needs the original secret key, so access keys can't be store
 - **Nearly full disk: 507 `InsufficientStorage`.** S3 has no such limit, and its list of errors has nothing for it. The closest are `ServiceUnavailable` and `SlowDown`, but both are 503, which `boto3` retries, sending the whole upload again each time. It doesn't retry 507.
 - **A backup is one tar file, with a list of SHA-256 checksums at the end.** One that was cut short or changed is recognised, and restoring it is refused. It appears under its name only when it is complete.
 - **The server doesn't remove object files during a backup.** The backup command is a separate process, and holds a lock on the data directory. Files that would have been removed wait until it is released. A server from milestone 3 would ignore the lock, so milestone 4 raises the schema version.
+- **Containers: rootless Podman.** Access to the Docker socket is equivalent to root on the host, so someone who took over the server would have the whole machine. Rootless Docker avoids that, but its documentation says that it can't run as a system service. Podman has no daemon, and runs as the server's own user. It has three costs:
+  - The systemd unit can't have `NoNewPrivileges` or an empty `CapabilityBoundingSet`. Podman needs `newuidmap`, which is a setuid program.
+  - In a system service, Podman silently ignores the limits on memory and processes unless the unit has `Delegate=yes` and `DelegateSubgroup=`. The server must check that limits work, and refuse to run functions if they don't.
+  - Functions need more installation steps than the rest of the server, so they are optional. Without Podman, everything else still works.
+- **Containers have no network.** They reach the API port through a Unix socket, which is the only thing from the host that is mounted besides the function's code. Podman's own networks reach the internet, or need a recent version to block it.
 
 ## Decisions still open
 
 Record each one here, with the reason, when it's made.
 
-- Docker or rootless Podman (before milestone 5). Access to the Docker socket is equivalent to root on the host.
 - Which AWS API to follow for schedules: EventBridge rules or EventBridge Scheduler (before milestone 7).
 - How to render HTML and test in a browser (before milestone 8). A template library would be a new runtime dependency.
 - Which tool builds the doc site (before milestone 8). It should be needed only for building, not at runtime.
