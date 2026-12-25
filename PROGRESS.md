@@ -8,7 +8,7 @@ history. Keep this file short: replace what is out of date, don't add a diary.
 | Milestone | State |
 |---|---|
 | 1. Object storage | Done, reviewed and merged into `main` |
-| 2. Multipart uploads | Done on `milestone-2-multipart`, waiting for review and merge |
+| 2. Multipart uploads | Done, reviewed and merged into `main` |
 | 3. Identity | **Next.** Not started |
 | 4. Deployment | Not started |
 | 5. Functions | Not started |
@@ -18,10 +18,9 @@ history. Keep this file short: replace what is out of date, don't add a diary.
 
 ## Next step
 
-1. Review `milestone-2-multipart` with the `review-branch` skill, and merge it.
-2. On a new branch, change the current milestone in `CLAUDE.md` to 3.
-3. Write the acceptance tests for milestone 3, checking expected behaviour against AWS's documentation.
-4. Stop for a human to review them before writing any server code.
+1. On a new branch, change the current milestone in `CLAUDE.md` to 3.
+2. Write the acceptance tests for milestone 3, checking expected behaviour against AWS's documentation.
+3. Stop for a human to review them before writing any server code.
 
 ## Known gaps
 

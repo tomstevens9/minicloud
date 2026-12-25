@@ -5,6 +5,7 @@ import base64
 import hashlib
 from collections.abc import Awaitable, Callable, Iterator
 from pathlib import Path
+from urllib.parse import unquote
 
 import pytest
 from botocore.auth import S3SigV4Auth
@@ -325,3 +326,52 @@ def test_key_that_xml_cannot_hold_is_left_out_of_the_response(storage: Storage) 
         ("Bucket", "bucket"),
         ("UploadId", upload.id),
     ]
+
+
+def test_chunked_part_is_refused_and_not_stored(storage: Storage) -> None:
+    upload_id = storage.start_upload("bucket", "key", ObjectProperties("text/plain")).id
+
+    # Without a special x-amz-content-sha256, only this header says that the body is not plain data.
+    status, body = call_signed(
+        storage,
+        "PUT",
+        f"/bucket/key?partNumber=1&uploadId={upload_id}",
+        b"4\r\nbody\r\n0\r\n\r\n",
+        headers={"Content-Encoding": "aws-chunked"},
+    )
+
+    assert status == 501
+    assert "<Code>NotImplemented</Code>" in body
+    assert storage.list_parts("bucket", "key", upload_id, limit=1).parts == []
+
+
+@pytest.mark.parametrize(
+    ("path", "location"),
+    [
+        ("/bucket/key", "/bucket/key"),
+        ("/bucket/a/b%20%26%C3%A9", "/bucket/a/b%20%26%C3%A9"),
+        # XML can't hold this character, but it can hold the encoded one.
+        ("/bucket/%01", "/bucket/%01"),
+    ],
+)
+def test_completion_returns_the_location(storage: Storage, path: str, location: str) -> None:
+    key = unquote(path.removeprefix("/bucket/"))
+    upload_id = storage.start_upload("bucket", key, ObjectProperties("text/plain")).id
+    with storage.create_part("bucket", key, upload_id, 1) as part:
+        part.commit()
+        etag = part.digests().md5
+    document = (
+        "<CompleteMultipartUpload><Part>"
+        f"<PartNumber>1</PartNumber><ETag>{etag}</ETag>"
+        "</Part></CompleteMultipartUpload>"
+    )
+
+    status, body = call_signed(storage, "POST", f"{path}?uploadId={upload_id}", document.encode())
+
+    assert status == 200
+    [found] = [
+        element.value
+        for element in parse(body.encode(), "CompleteMultipartUploadResult")
+        if element.name == "Location"
+    ]
+    assert found == location

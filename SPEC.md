@@ -146,6 +146,7 @@ An unsupported operation or setting returns an error. It never silently succeeds
 - CreateBucket without a location creates the bucket in that region. AWS takes a missing location to mean `us-east-1`.
 - A request signed for another region gets AWS's `AuthorizationHeaderMalformed` error without its `Region` element. Given that element, `boto3` silently retries S3 calls with the right region, which would hide the mistake.
 - CreateBucket returns `/bucket` as the location. Outside `us-east-1`, AWS returns a URL on `amazonaws.com`.
+- CompleteMultipartUpload returns `/bucket/key`, URL-encoded, as the location. AWS returns a full URL.
 - A multipart upload with a composite checksum may have gaps between its part numbers. AWS returns a 500 error.
 - Responses to multipart requests leave out a key that XML can't represent, such as one with a control character, so that the client can still read the upload ID. AWS doesn't say what it does.
 - A bucket can trigger any function in the account without a separate Lambda permission.

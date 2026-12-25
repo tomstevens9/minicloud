@@ -9,7 +9,7 @@ from dataclasses import dataclass
 from urllib.parse import unquote_to_bytes
 
 from minicloud.gateway import buckets, bulk_delete, listing, multipart, objects
-from minicloud.gateway.call import Call, Operation, check_checksum_headers
+from minicloud.gateway.call import Call, Operation, check_body_headers
 from minicloud.gateway.errors import S3Error
 
 _SIGNING_HEADERS = frozenset({"x-amz-date", "x-amz-content-sha256"})
@@ -174,4 +174,4 @@ def check_headers(call: Call, operation: Operation) -> None:
             supported = name in _SIGNING_HEADERS | operation.headers
         if not supported:
             raise S3Error("NotImplemented", f"The header '{name}' is not implemented.")
-    check_checksum_headers(call)
+    check_body_headers(call)
