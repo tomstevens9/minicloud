@@ -134,13 +134,14 @@ class Gateway:
 
 async def _finish_body(request: Request, response: Response) -> None:
     """Deal with a body that was not read, which would be mistaken for the next request."""
-    length = request.headers.get("content-length", "0")
-    has_body = length != "0" or "transfer-encoding" in request.headers
-    if not has_body:
+    # A chunked body doesn't say how long it is, so it could go on for ever.
+    chunked = "transfer-encoding" in request.headers
+    length = int(request.headers.get("content-length", "0"))
+    if length == 0 and not chunked:
         return
     # A client that sent Expect is waiting for permission to send its body, so there is nothing
     # to read. It gets the refusal instead.
-    if "expect" not in request.headers and length.isdigit() and int(length) <= _MAX_DISCARDED_BODY:
+    if "expect" not in request.headers and not chunked and length <= _MAX_DISCARDED_BODY:
         async for _ in request.stream():
             pass
     else:
