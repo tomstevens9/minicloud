@@ -12,14 +12,47 @@ concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
+# Together, these jobs run everything in `make check`.
 jobs:
-  check:
-    name: Python ${{ matrix.python }}
+  static:
+    name: Static checks
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 5
+    env:
+      UV_PYTHON: "3.14"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+      # Fails if uv.lock doesn't match pyproject.toml.
+      - id: install
+        run: uv sync --locked
+      # Each one runs even if another fails, to show every problem at once.
+      - name: Formatting
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
+        run: make format-check
+      - name: Lint
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
+        run: make lint
+      - name: Types
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
+        run: make types
+      - name: Dead code
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
+        run: make dead-code
+      - name: Workflow security
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
+        run: make workflows
+
+  tests:
+    name: Tests (${{ matrix.suite }}, Python ${{ matrix.python }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
     strategy:
       fail-fast: false
       matrix:
+        suite: [unit, acceptance]
         # The oldest version we support, and the newest.
         python: ["3.12", "3.14"]
     env:
@@ -31,4 +64,6 @@ jobs:
       - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
       # Fails if uv.lock doesn't match pyproject.toml.
       - run: uv sync --locked
-      - run: make check
+      - run: make "$SUITE"
+        env:
+          SUITE: ${{ matrix.suite }}

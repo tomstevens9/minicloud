@@ -1,5 +1,5 @@
 .DEFAULT_GOAL := check
-.PHONY: setup check format-check lint types dead-code workflows test acceptance fix
+.PHONY: setup check format-check lint types dead-code workflows test unit acceptance fix
 
 UV := uv run --quiet
 
@@ -25,6 +25,9 @@ workflows: ## Security mistakes in GitHub Actions
 
 test:
 	@$(UV) pytest
+
+unit: ## Everything but the boto3 tests
+	@$(UV) pytest tests/unit
 
 acceptance: ## Only the boto3 tests
 	@$(UV) pytest tests/acceptance
