@@ -49,6 +49,7 @@ _DELETE_OBJECTS = Operation(
     bulk_delete.delete_objects,
     query=frozenset({"delete"}),
     headers=frozenset({"x-amz-checksum-crc32", "x-amz-sdk-checksum-algorithm"}),
+    checks_each_object=True,
 )
 _OBJECT_OPERATIONS = {
     "PUT": Operation(
@@ -73,11 +74,6 @@ class Target:
 
     bucket: str
     key: str
-
-    @property
-    def arn(self) -> str:
-        path = f"{self.bucket}/{self.key}" if self.key else self.bucket
-        return f"arn:aws:s3:::{path or '*'}"
 
 
 def parse_target(raw_path: bytes) -> Target:

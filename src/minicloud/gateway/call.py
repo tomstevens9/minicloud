@@ -29,6 +29,8 @@ class Call:
     bucket: str
     key: str
     query: Mapping[str, str]
+    is_allowed: Callable[[str], bool]
+    """Whether the caller may perform this operation's action on an ARN."""
 
     def header(self, name: str) -> str | None:
         """The value of a header, joining repeated ones as S3 does."""
@@ -76,6 +78,13 @@ class Operation:
     headers: frozenset[str] = frozenset()
     """The x-amz- headers it understands, apart from those used for signing."""
     accepts_metadata: bool = False
+    checks_each_object: bool = False
+    """The objects are named in the body, so the operation must ask about each one itself."""
+
+
+def arn(bucket: str, key: str = "") -> str:
+    path = f"{bucket}/{key}" if key else bucket
+    return f"arn:aws:s3:::{path or '*'}"
 
 
 def check_checksum_headers(call: Call) -> None:
