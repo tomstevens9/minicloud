@@ -1,7 +1,6 @@
 """Operations on single objects."""
 
-from collections.abc import Iterator
-from typing import BinaryIO
+from collections.abc import Callable, Iterator
 
 from starlette.concurrency import run_in_threadpool
 from starlette.responses import Response, StreamingResponse
@@ -11,13 +10,13 @@ from minicloud.gateway.call import Call
 from minicloud.gateway.errors import S3Error
 from minicloud.gateway.ranges import ByteRange, parse_range
 from minicloud.gateway.times import http_date
-from minicloud.storage import ObjectInfo, ObjectProperties, Upload
+from minicloud.storage import Digests, ObjectInfo, ObjectProperties, ObjectReader, Upload
 
 _METADATA_PREFIX = "x-amz-meta-"
 _DEFAULT_CONTENT_TYPE = "binary/octet-stream"
 
-# The most that PutObject accepts. Larger objects need a multipart upload.
-_MAX_OBJECT = 5 * 1024 * 1024 * 1024
+# The most that PutObject or UploadPart accepts. Larger objects need a multipart upload.
+_MAX_UPLOAD = 5 * 1024 * 1024 * 1024
 
 # Moving work to a thread has a cost, so the body is handled in pieces of about this size.
 _CHUNK = 1024 * 1024
@@ -25,28 +24,18 @@ _CHUNK = 1024 * 1024
 
 async def put_object(call: Call) -> Response:
     """https://docs.aws.amazon.com/AmazonS3/latest/API/API_PutObject.html"""
-    length = call.header("content-length")
-    if length is None or not length.isdecimal():
-        raise S3Error("MissingContentLength")
-    if int(length) > _MAX_OBJECT:
-        raise S3Error("EntityTooLarge")
-
-    upload = await run_in_threadpool(
-        call.storage.create_upload, call.bucket, call.key, _properties(call)
+    keep_crc32 = call.header("x-amz-checksum-crc32") is not None
+    properties = object_properties(call, keep_crc32=keep_crc32)
+    digests = await receive_upload(
+        call, lambda: call.storage.create_upload(call.bucket, call.key, properties)
     )
-    with upload:
-        await _receive(call, upload)
-        digests = upload.digests()
-        call.check_integrity(digests)
-        await run_in_threadpool(upload.commit)
-
     headers = {"ETag": f'"{digests.md5}"'}
-    if upload.properties.keep_crc32:
+    if keep_crc32:
         headers |= _checksum_headers(digests.crc32)
     return Response(headers=headers)
 
 
-def _properties(call: Call) -> ObjectProperties:
+def object_properties(call: Call, *, keep_crc32: bool) -> ObjectProperties:
     encoding = call.header("content-encoding")
     if encoding is not None and "aws-chunked" in encoding.lower():
         raise S3Error("NotImplemented", "Chunked uploads are not implemented.")
@@ -58,30 +47,57 @@ def _properties(call: Call) -> ObjectProperties:
             for name in call.request.headers
             if name.startswith(_METADATA_PREFIX)
         },
-        keep_crc32=call.header("x-amz-checksum-crc32") is not None,
+        keep_crc32=keep_crc32,
     )
 
 
-async def _receive(call: Call, upload: Upload) -> None:
-    waiting = bytearray()
-    async for chunk in call.request.stream():
-        waiting += chunk
-        if len(waiting) >= _CHUNK:
-            await run_in_threadpool(upload.write, waiting)
-            waiting = bytearray()
-    await run_in_threadpool(upload.write, waiting)
+async def receive_upload(call: Call, create: Callable[[], Upload]) -> Digests:
+    """Store the body of a request, after checking it against every checksum the client sent."""
+    length = call.header("content-length")
+    if length is None or not length.isdecimal():
+        raise S3Error("MissingContentLength")
+    if int(length) > _MAX_UPLOAD:
+        raise S3Error("EntityTooLarge")
+
+    with await run_in_threadpool(create) as upload:
+        waiting = bytearray()
+        async for chunk in call.request.stream():
+            waiting += chunk
+            if len(waiting) >= _CHUNK:
+                await run_in_threadpool(upload.write, waiting)
+                waiting = bytearray()
+        await run_in_threadpool(upload.write, waiting)
+        digests = upload.digests()
+        call.check_integrity(digests)
+        await run_in_threadpool(upload.commit)
+    return digests
 
 
 async def get_object(call: Call) -> Response:
     """https://docs.aws.amazon.com/AmazonS3/latest/API/API_GetObject.html"""
     info, file = await run_in_threadpool(call.storage.open_object, call.bucket, call.key)
     try:
+        if not _matches(call.header("if-match"), info.etag):
+            raise S3Error("PreconditionFailed")
         byte_range = parse_range(call.header("range"), info.size)
         status, headers = _describe(call, info, byte_range)
+        # A missing file is found now, while an error can still be reported.
+        await run_in_threadpool(file.seek, byte_range.start if byte_range else 0)
     except BaseException:
         file.close()
         raise
-    return _FileResponse(file, byte_range or ByteRange(0, info.size), status, headers)
+    length = byte_range.length if byte_range else info.size
+    return _FileResponse(file, length, status, headers)
+
+
+def _matches(if_match: str | None, etag: str) -> bool:
+    """https://www.rfc-editor.org/rfc/rfc9110.html#name-if-match
+
+    boto3 sends whatever it was given, so the quotes may be missing.
+    """
+    if if_match is None or if_match.strip() == "*":
+        return True
+    return etag in [candidate.strip().strip('"') for candidate in if_match.split(",")]
 
 
 async def head_object(call: Call) -> Response:
@@ -105,7 +121,7 @@ def _describe(
         "Accept-Ranges": "bytes",
         "Content-Length": str(byte_range.length if byte_range else info.size),
         "Content-Type": info.content_type,
-        "ETag": f'"{info.md5}"',
+        "ETag": f'"{info.etag}"',
         "Last-Modified": http_date(info.modified_at),
     }
     if info.content_encoding is not None:
@@ -121,16 +137,18 @@ def _describe(
 
 
 def _checksum_headers(crc32: str) -> dict[str, str]:
-    return {"x-amz-checksum-crc32": crc32, "x-amz-checksum-type": "FULL_OBJECT"}
+    # A composite checksum ends with a dash and the number of parts.
+    checksum_type = "COMPOSITE" if "-" in crc32 else "FULL_OBJECT"
+    return {"x-amz-checksum-crc32": crc32, "x-amz-checksum-type": checksum_type}
 
 
 class _FileResponse(StreamingResponse):
     """Sends part of an open file, and always closes it, even if the client goes away."""
 
     def __init__(
-        self, file: BinaryIO, byte_range: ByteRange, status: int, headers: dict[str, str]
+        self, file: ObjectReader, length: int, status: int, headers: dict[str, str]
     ) -> None:
-        super().__init__(_read(file, byte_range), status, headers)
+        super().__init__(_read(file, length), status, headers)
         self._file = file
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
@@ -140,12 +158,7 @@ class _FileResponse(StreamingResponse):
             self._file.close()
 
 
-def _read(file: BinaryIO, byte_range: ByteRange) -> Iterator[bytes]:
-    file.seek(byte_range.start)
-    remaining = byte_range.length
-    while remaining:
-        chunk = file.read(min(_CHUNK, remaining))
-        if not chunk:
-            raise OSError("An object's file is shorter than its recorded size.")
-        remaining -= len(chunk)
+def _read(file: ObjectReader, length: int) -> Iterator[bytes]:
+    while length and (chunk := file.read(min(_CHUNK, length))):
+        length -= len(chunk)
         yield chunk

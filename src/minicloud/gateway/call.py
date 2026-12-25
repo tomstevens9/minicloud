@@ -7,6 +7,7 @@ import re
 import zlib
 from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass
+from urllib.parse import quote
 
 from starlette.requests import Request
 from starlette.responses import Response
@@ -36,6 +37,31 @@ class Call:
         """The value of a header, joining repeated ones as S3 does."""
         values = self.request.headers.getlist(name)
         return ",".join(values) if values else None
+
+    def whole_number(self, name: str) -> int | None:
+        """The value of a query parameter that must be a whole number, and not negative."""
+        value = self.query.get(name)
+        if value is None:
+            return None
+        # The length limit avoids converting absurdly long numbers.
+        if not (value.isascii() and value.isdecimal() and len(value) <= 10):
+            raise S3Error("InvalidArgument", f"{name} must be a whole number, and not negative.")
+        return int(value)
+
+    def page_size(self, name: str, largest: int) -> int:
+        """How many entries to list. Asking for too many is not an error."""
+        size = self.whole_number(name)
+        return largest if size is None else min(size, largest)
+
+    def key_encoder(self) -> Callable[[str], str]:
+        """Keys can hold characters that XML can't, so clients may ask for URL-encoded ones."""
+        match self.query.get("encoding-type"):
+            case None:
+                return str
+            case "url":
+                return quote
+            case _:
+                raise S3Error("InvalidArgument", "The encoding type must be 'url'.")
 
     async def read_document(self) -> bytes:
         """Read and verify a small body."""
@@ -76,7 +102,7 @@ class Operation:
     query: frozenset[str] = frozenset()
     """Query parameters it understands. Any other is refused."""
     headers: frozenset[str] = frozenset()
-    """The x-amz- headers it understands, apart from those used for signing."""
+    """Headers it understands, of those that are otherwise refused."""
     accepts_metadata: bool = False
     checks_each_object: bool = False
     """The objects are named in the body, so the operation must ask about each one itself."""

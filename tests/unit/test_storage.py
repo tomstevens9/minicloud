@@ -3,6 +3,7 @@
 import itertools
 import os
 import resource
+import sqlite3
 import threading
 from collections.abc import Iterator
 from contextlib import contextmanager
@@ -12,13 +13,18 @@ import pytest
 
 from minicloud.storage import (
     BucketNotFound,
+    CompletedPart,
     DataDirectoryInUse,
     ObjectInfo,
     ObjectProperties,
     Storage,
+    StorageError,
+    UploadNotFound,
+    schema,
 )
 
 PROPERTIES = ObjectProperties("text/plain")
+MIN_PART = 5 * 1024 * 1024
 
 
 @pytest.fixture
@@ -33,6 +39,19 @@ def put(storage: Storage, key: str, body: bytes = b"") -> None:
     with storage.create_upload("bucket", key, PROPERTIES) as upload:
         upload.write(body)
         upload.commit()
+
+
+def put_part(storage: Storage, upload_id: str, number: int, body: bytes) -> CompletedPart:
+    with storage.create_part("bucket", "key", upload_id, number) as upload:
+        upload.write(body)
+        upload.commit()
+        return CompletedPart(number, upload.digests().md5)
+
+
+def put_in_parts(storage: Storage, bodies: list[bytes]) -> None:
+    upload_id = storage.start_upload("bucket", "key", PROPERTIES).id
+    parts = [put_part(storage, upload_id, number, body) for number, body in enumerate(bodies, 1)]
+    storage.complete_upload("bucket", "key", upload_id, parts)
 
 
 def read(storage: Storage, key: str) -> bytes:
@@ -215,6 +234,139 @@ def test_files_left_by_a_crash_are_removed_at_startup(tmp_path: Path) -> None:
     _, file = second.open_object("bucket", "key")
     with file:
         assert file.read() == b"body"
+    second.close()
+
+
+# Multipart uploads
+
+
+@pytest.mark.parametrize("last", [b"", b"the end"])
+def test_reading_across_parts_from_any_position(storage: Storage, last: bytes) -> None:
+    bodies = [b"a" * MIN_PART, b"b" * MIN_PART, last]
+    whole = b"".join(bodies)
+    put_in_parts(storage, bodies)
+    edges = [0, MIN_PART, 2 * MIN_PART, len(whole)]
+    positions = {edge + step for edge in edges for step in (-1, 0, 1)} & set(range(len(whole) + 1))
+
+    info, reader = storage.open_object("bucket", "key")
+    with reader:
+        assert info.size == len(whole)
+        assert reader.read() == whole
+        # Going backwards too, because a reader can be moved to an earlier part.
+        for position in sorted(positions, reverse=True):
+            reader.seek(position)
+            assert reader.read() == whole[position:]
+
+
+@pytest.mark.parametrize("change", ["delete", "replace"])
+def test_parts_being_read_are_kept_until_the_last_reader_closes(
+    storage: Storage, tmp_path: Path, change: str
+) -> None:
+    whole = b"a" * MIN_PART + b"b"
+    put_in_parts(storage, [whole[:MIN_PART], whole[MIN_PART:]])
+    _, first = storage.open_object("bucket", "key")
+    _, second = storage.open_object("bucket", "key")
+    assert first.read(1) == b"a"
+
+    if change == "delete":
+        storage.delete_objects("bucket", ["key"])
+    else:
+        put(storage, "key", b"new")
+    remaining = 0 if change == "delete" else 1
+
+    # The second part has not been opened yet, so its file must still be there.
+    assert first.read() == whole[1:]
+    first.close()
+    assert len(stored_files(tmp_path)) == remaining + 2
+    assert second.read() == whole
+    second.close()
+    second.close()
+    assert len(stored_files(tmp_path)) == remaining
+
+
+@pytest.mark.parametrize("ending", ["abort", "complete", "delete-bucket"])
+def test_part_that_arrives_after_the_end_is_discarded(
+    storage: Storage, tmp_path: Path, ending: str
+) -> None:
+    upload_id = storage.start_upload("bucket", "key", PROPERTIES).id
+    part = put_part(storage, upload_id, 1, b"body")
+
+    with (
+        pytest.raises((UploadNotFound, BucketNotFound)),
+        storage.create_part("bucket", "key", upload_id, 1) as late,
+    ):
+        late.write(b"late")
+        match ending:
+            case "abort":
+                storage.abort_upload("bucket", "key", upload_id)
+            case "complete":
+                storage.complete_upload("bucket", "key", upload_id, [part])
+            case "delete-bucket":
+                storage.delete_bucket("bucket")
+        late.commit()
+
+    if ending == "complete":
+        assert read(storage, "key") == b"body"
+    else:
+        assert stored_files(tmp_path) == []
+
+
+def test_completing_twice_at_once_makes_one_object(storage: Storage, tmp_path: Path) -> None:
+    """boto3 may retry while the first request is still being handled."""
+    upload_id = storage.start_upload("bucket", "key", PROPERTIES).id
+    part = put_part(storage, upload_id, 1, b"body")
+    refusals = []
+
+    def complete() -> None:
+        try:
+            storage.complete_upload("bucket", "key", upload_id, [part])
+        except StorageError as error:
+            refusals.append(error)
+
+    threads = [threading.Thread(target=complete) for _ in range(4)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join()
+
+    assert [type(refusal) for refusal in refusals] == [UploadNotFound] * 3
+    assert read(storage, "key") == b"body"
+    assert len(stored_files(tmp_path)) == 1
+
+
+def test_unfinished_parts_survive_a_restart_but_leftovers_do_not(tmp_path: Path) -> None:
+    first = Storage(tmp_path)
+    first.create_bucket("bucket")
+    upload_id = first.start_upload("bucket", "key", PROPERTIES).id
+    part = put_part(first, upload_id, 1, b"body")
+    (tmp_path / "objects" / "leftover").write_bytes(b"partial")
+    first.close()
+
+    second = Storage(tmp_path)
+    assert len(stored_files(tmp_path)) == 1
+    second.complete_upload("bucket", "key", upload_id, [part])
+    assert read(second, "key") == b"body"
+    second.close()
+
+
+# Startup
+
+
+def test_failed_upgrade_changes_nothing(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    first = Storage(tmp_path)
+    first.create_bucket("bucket")
+    put(first, "key", b"body")
+    first.close()
+    broken_step = "DROP TABLE object_files; DELETE FROM objects; SELECT * FROM no_such_table;"
+
+    with monkeypatch.context() as patch:
+        patch.setattr(schema, "_STEPS", [*schema._STEPS, broken_step])
+        with pytest.raises(sqlite3.OperationalError, match="no_such_table"):
+            Storage(tmp_path)
+
+    # The failed attempt must also have let go of the data directory.
+    second = Storage(tmp_path)
+    assert read(second, "key") == b"body"
     second.close()
 
 

@@ -13,6 +13,7 @@ from botocore.credentials import Credentials
 from starlette.types import Message
 
 from minicloud.gateway import Gateway
+from minicloud.gateway.xml import parse
 from minicloud.identity import AccessKey, Identity
 from minicloud.storage import ObjectInfo, ObjectProperties, Storage
 
@@ -74,17 +75,25 @@ def call_signed(
     *,
     identity: Identity | None = None,
     service: str = "s3",
+    headers: dict[str, str] | None = None,
 ) -> tuple[int, str]:
     # Unlike a client, this doesn't normalise the path.
     request = AWSRequest(method, f"http://localhost{path}", data=body)
     request.headers["Host"] = "localhost"
     request.headers["Content-Length"] = str(len(body))
     request.headers["Content-MD5"] = _md5(body)
+    for name, value in (headers or {}).items():
+        request.headers[name] = value
     request.context["payload_signing_enabled"] = True
     S3SigV4Auth(Credentials(ADMIN.id, ADMIN.secret), service, REGION).add_auth(request)
 
+    waiting = [body]
+
     async def receive() -> Message:
-        return {"type": "http.request", "body": body, "more_body": False}
+        if not waiting:
+            # Like a real connection, stay silent until the client goes away.
+            await asyncio.Event().wait()
+        return {"type": "http.request", "body": waiting.pop(), "more_body": False}
 
     gateway = Gateway(identity or Identity(ADMIN), storage, REGION)
     status, _, text = call(gateway, method, path, dict(request.headers.items()), receive)
@@ -196,3 +205,123 @@ def test_bulk_delete_asks_about_each_object(storage: Storage, quiet: str) -> Non
     assert "<Error><Key>private</Key><Code>AccessDenied</Code>" in body
     assert ("<Deleted><Key>public</Key></Deleted>" in body) == (quiet == "false")
     assert stored_keys(storage) == ["private"]
+
+
+# Multipart uploads
+
+
+@pytest.mark.parametrize(
+    ("document", "code"),
+    [
+        pytest.param("", "MalformedXML", id="no-parts"),
+        pytest.param("<Other/>", "MalformedXML", id="unknown-element"),
+        pytest.param("<Part><PartNumber>1</PartNumber></Part>", "MalformedXML", id="no-etag"),
+        pytest.param("<Part><ETag>{etag}</ETag></Part>", "MalformedXML", id="no-number"),
+        pytest.param(
+            "<Part><PartNumber>-1</PartNumber><ETag>{etag}</ETag></Part>",
+            "MalformedXML",
+            id="negative-number",
+        ),
+        pytest.param(
+            "<Part><PartNumber>" + "1" * 5000 + "</PartNumber><ETag>{etag}</ETag></Part>",
+            "MalformedXML",
+            id="enormous-number",
+        ),
+        pytest.param(
+            "<Part><PartNumber>1</PartNumber><ETag>{etag}</ETag><ETag>{etag}</ETag></Part>",
+            "MalformedXML",
+            id="two-etags",
+        ),
+        pytest.param(
+            "<Part><PartNumber>1</PartNumber><ETag>{etag}</ETag></Part>" * 2,
+            "InvalidPartOrder",
+            id="same-part-twice",
+        ),
+        pytest.param(
+            "<Part><PartNumber>1</PartNumber><ETag>{etag}</ETag>"
+            "<ChecksumSHA256>x</ChecksumSHA256></Part>",
+            "NotImplemented",
+            id="another-checksum",
+        ),
+    ],
+)
+def test_malformed_completion_creates_nothing(storage: Storage, document: str, code: str) -> None:
+    upload_id = storage.start_upload("bucket", "key", ObjectProperties("text/plain")).id
+    with storage.create_part("bucket", "key", upload_id, 1) as upload:
+        upload.commit()
+    document = document.replace("{etag}", upload.digests().md5)
+
+    _, body = call_signed(
+        storage,
+        "POST",
+        f"/bucket/key?uploadId={upload_id}",
+        f"<CompleteMultipartUpload>{document}</CompleteMultipartUpload>".encode(),
+    )
+
+    assert f"<Code>{code}</Code>" in body
+    assert stored_keys(storage) == []
+    assert len(storage.list_parts("bucket", "key", upload_id, limit=10).parts) == 1
+
+
+@pytest.mark.parametrize(
+    ("method", "path", "action", "resource"),
+    [
+        ("POST", "/bucket/key?uploads", "s3:PutObject", "bucket/key"),
+        ("PUT", "/bucket/key?uploadId=x&partNumber=1", "s3:PutObject", "bucket/key"),
+        ("POST", "/bucket/key?uploadId=x", "s3:PutObject", "bucket/key"),
+        ("GET", "/bucket/key?uploadId=x", "s3:ListMultipartUploadParts", "bucket/key"),
+        ("DELETE", "/bucket/key?uploadId=x", "s3:AbortMultipartUpload", "bucket/key"),
+        ("GET", "/bucket?uploads", "s3:ListBucketMultipartUploads", "bucket"),
+    ],
+)
+def test_multipart_operations_ask_for_permission(
+    storage: Storage, method: str, path: str, action: str, resource: str
+) -> None:
+    """https://docs.aws.amazon.com/AmazonS3/latest/userguide/mpuoverview.html#mpuAndPermissions"""
+    asked = []
+
+    class RefuseEverything(Identity):
+        def is_allowed(self, caller: AccessKey, action: str, resource: str) -> bool:
+            asked.append((action, resource))
+            return False
+
+    status, _ = call_signed(storage, method, path, identity=RefuseEverything(ADMIN))
+
+    assert status == 403
+    assert asked == [(action, f"arn:aws:s3:::{resource}")]
+
+
+@pytest.mark.parametrize(
+    ("condition", "status"),
+    [
+        ('"{etag}"', 200),
+        ("{etag}", 200),
+        ('"other", "{etag}"', 200),
+        ("*", 200),
+        ('"other"', 412),
+        # Only a strong ETag can match.
+        ('W/"{etag}"', 412),
+        ("", 412),
+    ],
+)
+def test_if_match(storage: Storage, condition: str, status: int) -> None:
+    put(storage, "key")
+    condition = condition.replace("{etag}", storage.get_object_info("bucket", "key").etag)
+
+    got, _ = call_signed(storage, "GET", "/bucket/key", headers={"If-Match": condition})
+
+    assert got == status
+
+
+def test_key_that_xml_cannot_hold_is_left_out_of_the_response(storage: Storage) -> None:
+    """Otherwise the client could not read the upload's ID."""
+    status, body = call_signed(storage, "POST", "/bucket/%01?uploads")
+
+    assert status == 200
+    [upload] = storage.list_uploads("bucket", limit=10).uploads
+    assert upload.key == "\x01"
+    root = parse(body.encode(), "InitiateMultipartUploadResult")
+    assert [(child.name, child.text) for child in root] == [
+        ("Bucket", "bucket"),
+        ("UploadId", upload.id),
+    ]

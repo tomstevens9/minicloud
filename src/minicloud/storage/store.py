@@ -1,63 +1,66 @@
 """Metadata in SQLite and object data in files.
 
-An upload is written to a new file with a random name, flushed to disk, and only then recorded in
-the database. The object becomes visible, or replaces an older one, when that transaction commits.
-A file the database doesn't mention is left over from an interrupted write, and is removed at
-startup. Bucket names and keys are only ever stored in the database.
+An object or part is written to a new file with a random name, flushed to disk, and only then
+recorded in the database. It becomes visible, or replaces an older one, when that transaction
+commits. A file the database doesn't mention is left over from an interrupted write, and is removed
+at startup. Bucket names and keys are only ever stored in the database.
+
+Completing a multipart upload copies nothing: the files of its parts become the object's files.
 """
 
 import base64
 import fcntl
+import functools
 import hashlib
+import itertools
 import json
-import logging
-import os
 import sqlite3
 import threading
+import time
 import uuid
 import zlib
-from collections.abc import Iterable, Iterator
-from contextlib import contextmanager, suppress
+from collections.abc import Iterable, Iterator, Sequence
+from contextlib import contextmanager
 from datetime import UTC, datetime
 from pathlib import Path
-from types import TracebackType
-from typing import Any, BinaryIO, Self
+from typing import Any
 
-from minicloud.storage.errors import BucketExists, BucketNotEmpty, BucketNotFound, ObjectNotFound
-from minicloud.storage.models import Bucket, Digests, Listing, ObjectInfo, ObjectProperties
+from minicloud.storage.errors import (
+    BucketExists,
+    BucketNotEmpty,
+    BucketNotFound,
+    ObjectNotFound,
+    PartNotFound,
+    PartsOutOfOrder,
+    PartTooSmall,
+    UploadNotFound,
+)
+from minicloud.storage.files import Files, ObjectReader, Upload, encode_crc32
+from minicloud.storage.models import (
+    Bucket,
+    CompletedPart,
+    Digests,
+    Listing,
+    MultipartUpload,
+    ObjectInfo,
+    ObjectProperties,
+    Part,
+    PartListing,
+    UploadListing,
+)
 from minicloud.storage.names import check_bucket_name, check_key, check_metadata
+from minicloud.storage.schema import open_database
 
-_log = logging.getLogger("minicloud.storage")
-
-_SCHEMA = """
-CREATE TABLE IF NOT EXISTS buckets (
-    name TEXT PRIMARY KEY,
-    created_at INTEGER NOT NULL
-) STRICT;
-
--- Keys are stored as UTF-8 bytes, because S3 sorts them that way.
-CREATE TABLE IF NOT EXISTS objects (
-    bucket TEXT NOT NULL REFERENCES buckets (name),
-    key BLOB NOT NULL,
-    file TEXT NOT NULL UNIQUE,
-    size INTEGER NOT NULL,
-    md5 TEXT NOT NULL,
-    crc32 TEXT,
-    content_type TEXT NOT NULL,
-    content_encoding TEXT,
-    metadata TEXT NOT NULL,
-    modified_at INTEGER NOT NULL,
-    PRIMARY KEY (bucket, key)
-) STRICT;
-"""
+# The smallest that any part except the last may be.
+_MIN_PART = 5 * 1024 * 1024
 
 _FIND_OBJECT = """
-SELECT file, key, size, md5, crc32, content_type, content_encoding, metadata, modified_at
+SELECT key, size, etag, crc32, content_type, content_encoding, metadata, modified_at
 FROM objects WHERE bucket = ? AND key = ?
 """
 
 _LIST_OBJECTS = """
-SELECT key, size, md5, crc32, content_type, content_encoding, metadata, modified_at
+SELECT key, size, etag, crc32, content_type, content_encoding, metadata, modified_at
 FROM objects WHERE bucket = ? AND key >= ? AND key < ? ORDER BY key
 """
 
@@ -74,9 +77,6 @@ class Storage:
 
     def __init__(self, directory: Path) -> None:
         directory.mkdir(parents=True, exist_ok=True)
-        self._files = directory / "objects"
-        self._files.mkdir(exist_ok=True)
-
         self._lock_file = (directory / "lock").open("wb")
         try:
             fcntl.flock(self._lock_file, fcntl.LOCK_EX | fcntl.LOCK_NB)
@@ -85,14 +85,12 @@ class Storage:
             raise DataDirectoryInUse from None
 
         self._lock = threading.Lock()
-        self._database = sqlite3.connect(
-            directory / "metadata.sqlite3", isolation_level=None, check_same_thread=False
-        )
-        self._database.execute("PRAGMA journal_mode = WAL")
-        # Flush every transaction to disk before reporting success.
-        self._database.execute("PRAGMA synchronous = FULL")
-        self._database.execute("PRAGMA foreign_keys = ON")
-        self._database.executescript(_SCHEMA)
+        try:
+            self._database = open_database(directory / "metadata.sqlite3")
+        except BaseException:
+            self._lock_file.close()
+            raise
+        self._files = Files(directory / "objects")
         self._remove_leftover_files()
 
     def close(self) -> None:
@@ -125,29 +123,35 @@ class Storage:
             _require_bucket(database, name)
             if database.execute("SELECT 1 FROM objects WHERE bucket = ?", (name,)).fetchone():
                 raise BucketNotEmpty(name)
+            # An unfinished upload is not an object, so it doesn't keep the bucket.
+            files = database.execute(
+                "SELECT file FROM parts JOIN uploads ON upload = id WHERE bucket = ?", (name,)
+            ).fetchall()
+            database.execute("DELETE FROM uploads WHERE bucket = ?", (name,))
             database.execute("DELETE FROM buckets WHERE name = ?", (name,))
+        self._files.remove(file for (file,) in files)
 
     # Objects
 
-    def create_upload(self, bucket: str, key: str, properties: ObjectProperties) -> "Upload":
+    def create_upload(self, bucket: str, key: str, properties: ObjectProperties) -> Upload:
         """Start writing an object. It doesn't exist until the upload is committed."""
         check_key(key)
         check_metadata(properties.metadata)
         self.check_bucket(bucket)
-        return Upload(self, self._files / uuid.uuid4().hex, bucket, key, properties)
+        return self._files.create(functools.partial(self._record_object, bucket, key, properties))
 
-    def open_object(self, bucket: str, key: str) -> tuple[ObjectInfo, BinaryIO]:
-        """Return an object's details and an open file, which the caller must close.
+    def open_object(self, bucket: str, key: str) -> tuple[ObjectInfo, ObjectReader]:
+        """Return an object's details and a reader, which the caller must close.
 
-        The file stays readable if the object is replaced or deleted in the meantime.
+        It keeps working if the object is replaced or deleted in the meantime.
         """
         with self._transaction() as database:
-            row = _find_object(database, bucket, key)
-            return _to_info(row[1:]), (self._files / row[0]).open("rb")
+            info = _to_info(_find_object(database, bucket, key))
+            return info, self._files.open(_object_files(database, bucket, key))
 
     def get_object_info(self, bucket: str, key: str) -> ObjectInfo:
         with self._transaction() as database:
-            return _to_info(_find_object(database, bucket, key)[1:])
+            return _to_info(_find_object(database, bucket, key))
 
     def list_objects(
         self, bucket: str, *, prefix: str = "", delimiter: str = "", after: str = "", limit: int
@@ -183,41 +187,180 @@ class Storage:
         with self._transaction() as database:
             _require_bucket(database, bucket)
             for key in keys:
-                files += database.execute(
-                    "DELETE FROM objects WHERE bucket = ? AND key = ? RETURNING file",
-                    (bucket, key.encode()),
-                ).fetchall()
-        for (name,) in files:
-            _remove_file(self._files / name)
+                files += _remove_object(database, bucket, key)
+        self._files.remove(files)
 
-    # Internals
+    # Multipart uploads
 
-    def _record_object(self, upload: "Upload", size: int, digests: Digests) -> None:
-        """Make a finished upload visible, replacing any object with the same key."""
-        properties = upload.properties
-        where = (upload.bucket, upload.key.encode())
+    def start_upload(self, bucket: str, key: str, properties: ObjectProperties) -> MultipartUpload:
+        """Start a multipart upload. With `keep_crc32`, the object gets a composite CRC32."""
+        check_key(key)
+        check_metadata(properties.metadata)
+        # Uploads of the same key are listed by age, and continued from an ID that may no longer
+        # exist, so IDs must sort by age. The random part makes them impossible to guess.
+        upload_id = f"{time.time_ns():016x}{uuid.uuid4().hex}"
+        started_at = _now()
         with self._transaction() as database:
-            # The bucket may have been deleted during the upload.
-            _require_bucket(database, upload.bucket)
-            replaced = database.execute(
-                "SELECT file FROM objects WHERE bucket = ? AND key = ?", where
-            ).fetchone()
+            _require_bucket(database, bucket)
             database.execute(
-                "INSERT OR REPLACE INTO objects VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                "INSERT INTO uploads VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
                 (
-                    *where,
-                    upload.path.name,
-                    size,
-                    digests.md5,
-                    digests.crc32 if properties.keep_crc32 else None,
+                    upload_id,
+                    bucket,
+                    key.encode(),
                     properties.content_type,
                     properties.content_encoding,
                     json.dumps(dict(properties.metadata)),
-                    _now(),
+                    int(properties.keep_crc32),
+                    started_at,
                 ),
             )
-        if replaced:
-            _remove_file(self._files / replaced[0])
+        return MultipartUpload(key, upload_id, properties.keep_crc32, _to_datetime(started_at))
+
+    def create_part(self, bucket: str, key: str, upload_id: str, number: int) -> Upload:
+        """Start writing a part. When committed, it replaces any part with the same number."""
+        with self._transaction() as database:
+            _find_upload(database, bucket, key, upload_id)
+        return self._files.create(
+            functools.partial(self._record_part, bucket, key, upload_id, number)
+        )
+
+    def list_parts(
+        self, bucket: str, key: str, upload_id: str, *, after: int = 0, limit: int
+    ) -> PartListing:
+        """List up to `limit` parts with numbers greater than `after`."""
+        with self._transaction() as database:
+            upload = _find_upload(database, bucket, key, upload_id)
+            rows = database.execute(
+                "SELECT number, size, md5, crc32, modified_at FROM parts "
+                "WHERE upload = ? AND number > ? ORDER BY number LIMIT ?",
+                (upload_id, after, limit + 1),
+            ).fetchall()
+        parts = [
+            Part(number, size, md5, crc32, _to_datetime(modified_at))
+            for number, size, md5, crc32, modified_at in rows[:limit]
+        ]
+        return PartListing(upload, parts, truncated=0 < limit < len(rows))
+
+    def list_uploads(
+        self,
+        bucket: str,
+        *,
+        prefix: str = "",
+        after: tuple[str, str | None] = ("", None),
+        limit: int,
+    ) -> UploadListing:
+        """List up to `limit` unfinished uploads, sorted by key and then by age.
+
+        `after` is a key, and either the ID of the upload of that key to continue from, which need
+        not exist any more, or None to skip all uploads of that key.
+        """
+        key, upload_id = after
+        start, stop = _key_range(prefix.encode(), b"", key.encode() if upload_id is None else b"")
+        with self._transaction() as database:
+            _require_bucket(database, bucket)
+            rows = database.execute(
+                "SELECT key, id, keep_crc32, started_at FROM uploads "
+                "WHERE bucket = ? AND key >= ? AND key < ? AND (key, id) > (?, ?) "
+                "ORDER BY key, id LIMIT ?",
+                (bucket, start, stop, key.encode(), upload_id or "", limit + 1),
+            ).fetchall()
+        return UploadListing([_to_upload(row) for row in rows[:limit]], 0 < limit < len(rows))
+
+    def abort_upload(self, bucket: str, key: str, upload_id: str) -> None:
+        with self._transaction() as database:
+            _find_upload(database, bucket, key, upload_id)
+            files = _remove_upload(database, upload_id)
+        self._files.remove(files)
+
+    def complete_upload(
+        self, bucket: str, key: str, upload_id: str, parts: Sequence[CompletedPart]
+    ) -> ObjectInfo:
+        """Make an object of the given parts, and discard any others. If this fails, do nothing."""
+        with self._transaction() as database:
+            upload = _find_upload(database, bucket, key, upload_id)
+            stored = {
+                number: (file, size, md5, crc32)
+                for number, file, size, md5, crc32 in database.execute(
+                    "SELECT number, file, size, md5, crc32 FROM parts WHERE upload = ?",
+                    (upload_id,),
+                )
+            }
+            chosen = _choose_parts(stored, parts)
+            unwanted = {file for file, *_ in stored.values()} - {file for file, *_ in chosen}
+            [properties] = database.execute(
+                "SELECT content_type, content_encoding, metadata FROM uploads WHERE id = ?",
+                (upload_id,),
+            )
+            _remove_upload(database, upload_id)
+            etag = hashlib.md5(
+                b"".join(bytes.fromhex(md5) for _, _, md5, _ in chosen), usedforsecurity=False
+            )
+            crc32 = zlib.crc32(b"".join(base64.b64decode(crc32) for *_, crc32 in chosen))
+            row = (
+                key.encode(),
+                sum(size for _, size, _, _ in chosen),
+                f"{etag.hexdigest()}-{len(chosen)}",
+                f"{encode_crc32(crc32)}-{len(chosen)}" if upload.keep_crc32 else None,
+                *properties,
+                _now(),
+            )
+            unwanted |= set(
+                _replace_object(database, bucket, row, [(file, size) for file, size, *_ in chosen])
+            )
+        self._files.remove(unwanted)
+        return _to_info(row)
+
+    # Internals
+
+    def _record_object(
+        self,
+        bucket: str,
+        key: str,
+        properties: ObjectProperties,
+        file: str,
+        size: int,
+        digests: Digests,
+    ) -> None:
+        """Make a finished upload visible, replacing any object with the same key."""
+        row = (
+            key.encode(),
+            size,
+            digests.md5,
+            digests.crc32 if properties.keep_crc32 else None,
+            properties.content_type,
+            properties.content_encoding,
+            json.dumps(dict(properties.metadata)),
+            _now(),
+        )
+        with self._transaction() as database:
+            # The bucket may have been deleted during the upload.
+            _require_bucket(database, bucket)
+            replaced = _replace_object(database, bucket, row, [(file, size)])
+        self._files.remove(replaced)
+
+    def _record_part(
+        self,
+        bucket: str,
+        key: str,
+        upload_id: str,
+        number: int,
+        file: str,
+        size: int,
+        digests: Digests,
+    ) -> None:
+        with self._transaction() as database:
+            # The multipart upload may have been completed or aborted in the meantime.
+            _find_upload(database, bucket, key, upload_id)
+            replaced = database.execute(
+                "DELETE FROM parts WHERE upload = ? AND number = ? RETURNING file",
+                (upload_id, number),
+            ).fetchall()
+            database.execute(
+                "INSERT INTO parts VALUES (?, ?, ?, ?, ?, ?, ?)",
+                (upload_id, number, file, size, digests.md5, digests.crc32, _now()),
+            )
+        self._files.remove(old_file for (old_file,) in replaced)
 
     @contextmanager
     def _transaction(self) -> Iterator[sqlite3.Connection]:
@@ -233,98 +376,14 @@ class Storage:
                 raise
 
     def _remove_leftover_files(self) -> None:
-        known = {name for (name,) in self._database.execute("SELECT file FROM objects")}
-        for path in self._files.iterdir():
-            if path.name not in known:
-                _remove_file(path)
-
-
-class Upload:
-    """An object being written. Leaving the `with` block without committing discards it.
-
-    If a request is cancelled, the block may be left while another thread is still in commit().
-    """
-
-    def __init__(
-        self, storage: Storage, path: Path, bucket: str, key: str, properties: ObjectProperties
-    ) -> None:
-        self.path = path
-        self.bucket = bucket
-        self.key = key
-        self.properties = properties
-        self._storage = storage
-        self._file = path.open("xb")
-        self._size = 0
-        self._md5 = hashlib.md5(usedforsecurity=False)
-        self._sha256 = hashlib.sha256()
-        self._crc32 = 0
-        self._committed = False
-        # Held while committing or discarding, so that they can't both happen.
-        self._finishing = threading.Lock()
-
-    def __enter__(self) -> Self:
-        return self
-
-    def __exit__(
-        self,
-        exception_type: type[BaseException] | None,
-        exception: BaseException | None,
-        exception_traceback: TracebackType | None,
-    ) -> None:
-        with self._finishing:
-            if self._committed:
-                return
-            # Closing writes out any buffered data, which fails if the disk is full.
-            with suppress(OSError):
-                self._file.close()
-            _remove_file(self.path)
-
-    def write(self, data: bytes | bytearray) -> None:
-        self._file.write(data)
-        self._size += len(data)
-        self._md5.update(data)
-        self._sha256.update(data)
-        self._crc32 = zlib.crc32(data, self._crc32)
-
-    def digests(self) -> Digests:
-        """Checksums of everything written so far."""
-        return Digests(
-            md5=self._md5.hexdigest(),
-            sha256=self._sha256.hexdigest(),
-            crc32=base64.b64encode(self._crc32.to_bytes(4, "big")).decode(),
+        rows = self._database.execute(
+            "SELECT file FROM object_files UNION ALL SELECT file FROM parts"
         )
-
-    def commit(self) -> None:
-        """Make the object visible, once it is safely on disk."""
-        with self._finishing:
-            # This fails if the upload has already been discarded, because the file is closed.
-            self._file.flush()
-            os.fsync(self._file.fileno())
-            self._file.close()
-            _flush_directory(self.path.parent)
-            self._storage._record_object(self, self._size, self.digests())
-            self._committed = True
-
-
-def _remove_file(path: Path) -> None:
-    """Remove a file that no object uses. If that fails, the next start tries again."""
-    try:
-        path.unlink(missing_ok=True)
-    except OSError as error:
-        _log.warning(json.dumps({"warning": "could not remove a file", "error": str(error)}))
-
-
-def _flush_directory(path: Path) -> None:
-    """Make sure that new files in a directory are still there after a power cut."""
-    descriptor = os.open(path, os.O_RDONLY)
-    try:
-        os.fsync(descriptor)
-    finally:
-        os.close(descriptor)
+        self._files.remove_all_except({file for (file,) in rows})
 
 
 def _find_object(database: sqlite3.Connection, bucket: str, key: str) -> tuple[Any, ...]:
-    """Return the object's file name, followed by what _to_info needs."""
+    """Return what _to_info needs."""
     row: tuple[Any, ...] | None = database.execute(_FIND_OBJECT, (bucket, key.encode())).fetchone()
     if row is None:
         _require_bucket(database, bucket)
@@ -332,12 +391,83 @@ def _find_object(database: sqlite3.Connection, bucket: str, key: str) -> tuple[A
     return row
 
 
+def _object_files(database: sqlite3.Connection, bucket: str, key: str) -> list[tuple[str, int]]:
+    """The names and sizes of the files that make up an object, in order."""
+    return database.execute(
+        "SELECT file, size FROM object_files WHERE bucket = ? AND key = ? ORDER BY position",
+        (bucket, key.encode()),
+    ).fetchall()
+
+
+def _remove_object(database: sqlite3.Connection, bucket: str, key: str) -> list[str]:
+    """Remove an object, if it exists, and return the names of its files."""
+    files = _object_files(database, bucket, key)
+    database.execute("DELETE FROM objects WHERE bucket = ? AND key = ?", (bucket, key.encode()))
+    return [file for file, _ in files]
+
+
+def _replace_object(
+    database: sqlite3.Connection, bucket: str, row: tuple[Any, ...], files: list[tuple[str, int]]
+) -> list[str]:
+    """Store an object, described as for _to_info. Return the files of the one it replaces."""
+    replaced = _remove_object(database, bucket, row[0].decode())
+    database.execute("INSERT INTO objects VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)", (bucket, *row))
+    database.executemany(
+        "INSERT INTO object_files VALUES (?, ?, ?, ?, ?)",
+        [(bucket, row[0], position, file, size) for position, (file, size) in enumerate(files)],
+    )
+    return replaced
+
+
+def _find_upload(
+    database: sqlite3.Connection, bucket: str, key: str, upload_id: str
+) -> MultipartUpload:
+    row = database.execute(
+        "SELECT key, id, keep_crc32, started_at FROM uploads "
+        "WHERE id = ? AND bucket = ? AND key = ?",
+        (upload_id, bucket, key.encode()),
+    ).fetchone()
+    if row is None:
+        _require_bucket(database, bucket)
+        raise UploadNotFound(upload_id)
+    return _to_upload(row)
+
+
+def _remove_upload(database: sqlite3.Connection, upload_id: str) -> list[str]:
+    """Remove a multipart upload and its parts, and return the names of their files."""
+    files = database.execute("SELECT file FROM parts WHERE upload = ?", (upload_id,)).fetchall()
+    database.execute("DELETE FROM uploads WHERE id = ?", (upload_id,))
+    return [file for (file,) in files]
+
+
+def _choose_parts(
+    stored: dict[int, tuple[str, int, str, str]], parts: Sequence[CompletedPart]
+) -> list[tuple[str, int, str, str]]:
+    """Return the file, size, MD5 and CRC32 of the parts that the client listed."""
+    if any(later.number <= earlier.number for earlier, later in itertools.pairwise(parts)):
+        raise PartsOutOfOrder
+    chosen = []
+    for part in parts:
+        found = stored.get(part.number)
+        if found is None or part.md5 != found[2] or part.crc32 not in (None, found[3]):
+            raise PartNotFound(part.number)
+        chosen.append(found)
+    if any(size < _MIN_PART for _, size, _, _ in chosen[:-1]):
+        raise PartTooSmall
+    return chosen
+
+
+def _to_upload(row: tuple[Any, ...]) -> MultipartUpload:
+    key, upload_id, keep_crc32, started_at = row
+    return MultipartUpload(key.decode(), upload_id, bool(keep_crc32), _to_datetime(started_at))
+
+
 def _to_info(row: tuple[Any, ...]) -> ObjectInfo:
-    key, size, md5, crc32, content_type, content_encoding, metadata, modified_at = row
+    key, size, etag, crc32, content_type, content_encoding, metadata, modified_at = row
     return ObjectInfo(
         key.decode(),
         size,
-        md5,
+        etag,
         crc32,
         content_type,
         content_encoding,

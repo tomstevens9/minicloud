@@ -25,6 +25,22 @@ class ObjectNotFound(StorageError):
     pass
 
 
+class UploadNotFound(StorageError):
+    pass
+
+
+class PartNotFound(StorageError):
+    """A part was never uploaded, or is not the one that the client described."""
+
+
+class PartsOutOfOrder(StorageError):
+    pass
+
+
+class PartTooSmall(StorageError):
+    pass
+
+
 class InvalidKey(StorageError):
     pass
 
