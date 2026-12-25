@@ -1,11 +1,17 @@
 """Backups, for cases that are hard to reach by running the commands."""
 
+import errno
 import json
+import os
+import shutil
+import stat
 import tarfile
+import threading
 from collections.abc import Callable, Mapping
 from contextlib import AbstractContextManager, closing
 from io import BytesIO
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -181,3 +187,91 @@ def test_files_being_backed_up_are_not_removed(
 
     with closing(Storage(data_dir / "storage")):
         assert not path.exists()
+
+
+def test_object_overwritten_during_a_backup_survives_a_failure_to_wait_for_it(
+    data_dir: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Old files are removed by a thread, once the backup has finished."""
+
+    def fail(_: threading.Thread) -> None:
+        raise RuntimeError("can't start new thread")
+
+    scratch = tmp_path / "scratch"
+    scratch.mkdir()
+    with closing(Storage(data_dir / "storage")) as objects:
+        with storage.snapshot(data_dir / "storage", scratch), monkeypatch.context() as patch:
+            patch.setattr(threading.Thread, "start", fail)
+            _replace_object(objects)
+
+        _, reader = objects.open_object("bucket", "key")
+        with reader:
+            assert reader.read() == b"new body"
+
+
+def test_backup_on_the_same_disk_leaves_space_for_the_server(
+    data_dir: Path, tmp_path: Path
+) -> None:
+    free = shutil.disk_usage(tmp_path).free
+
+    with pytest.raises(BackupError, match="not enough space"):
+        back_up(data_dir, tmp_path / "backup", COMPONENTS, min_free=free)
+
+    assert not (tmp_path / "backup").exists()
+    back_up(data_dir, tmp_path / "backup", COMPONENTS, min_free=free // 2)
+
+
+def test_failed_restore_keeps_what_others_put_there(
+    data_dir: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Such as a server that started just after the directory was found to be empty."""
+    back_up(data_dir, tmp_path / "backup", COMPONENTS)
+    target = tmp_path / "target"
+    target.mkdir()
+    mkdir = Path.mkdir
+
+    def write_and_mkdir(self: Path, *arguments: Any, **options: Any) -> None:
+        if self.name == "unfinished-restore":
+            mkdir(target / "storage")
+            (target / "storage" / "precious").write_bytes(b"precious")
+        mkdir(self, *arguments, **options)
+
+    monkeypatch.setattr(Path, "mkdir", write_and_mkdir)
+
+    with pytest.raises(BackupError, match="not empty"):
+        restore(target, tmp_path / "backup")
+
+    assert [path.name for path in target.iterdir()] == ["storage"]
+    assert (target / "storage" / "precious").read_bytes() == b"precious"
+
+
+def test_restore_does_not_disturb_another_one(data_dir: Path, tmp_path: Path) -> None:
+    back_up(data_dir, tmp_path / "backup", COMPONENTS)
+    target = tmp_path / "target"
+    other = target / "unfinished-restore"
+    other.mkdir(parents=True)
+    (other / "file").write_bytes(b"from the other one")
+
+    with pytest.raises(BackupError):
+        restore(target, tmp_path / "backup")
+
+    assert (other / "file").read_bytes() == b"from the other one"
+
+
+def test_restore_fails_if_a_file_does_not_reach_the_disk(
+    data_dir: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    back_up(data_dir, tmp_path / "backup", COMPONENTS)
+    fsync = os.fsync
+
+    def fail_for_files(descriptor: int) -> None:
+        if stat.S_ISREG(os.fstat(descriptor).st_mode):
+            raise OSError(errno.EIO, "the disk is broken")
+        fsync(descriptor)
+
+    monkeypatch.setattr(os, "fsync", fail_for_files)
+
+    with pytest.raises(OSError, match="broken"):
+        restore(tmp_path / "target", tmp_path / "backup")
+
+    assert not (tmp_path / "target").exists()

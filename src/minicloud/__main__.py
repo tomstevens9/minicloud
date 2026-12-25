@@ -37,11 +37,14 @@ def main() -> None:
 
 
 def _copy(command: str, arguments: Sequence[str]) -> None:
-    settings = load_copy_settings(command, arguments)
+    try:
+        settings = load_copy_settings(command, arguments)
+    except SettingsError as error:
+        sys.exit(f"minicloud: {error}")
     try:
         if command == "backup":
             components = {"storage": storage.snapshot, "identity": identity.snapshot}
-            back_up(settings.data_dir, settings.file, components)
+            back_up(settings.data_dir, settings.file, components, settings.min_free)
         else:
             restore(settings.data_dir, settings.file)
     except NewerDataDirectory:

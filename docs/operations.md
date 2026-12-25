@@ -93,6 +93,7 @@ runuser -u minicloud -- /opt/minicloud/.venv/bin/python -m minicloud backup --da
 - **Copy backups to another machine.** One on the same disk doesn't help when the disk fails.
 - **Back up `/etc/minicloud/minicloud.env` too.** It has the admin's secret, which isn't in the data.
 - Every backup is complete, so it takes as much space as the objects do. Old ones are not removed for you.
+- A backup on the same disk as the data is refused if it would leave less than 1,024 MiB free, so that the server can keep working. If you change `--min-free-mib` for the server, add the same option to this command.
 - Objects deleted during a backup take up space until it finishes.
 - The file appears under its name only once it is complete. If the command is killed, it can leave a hidden directory next to it, which you can remove.
 
@@ -100,21 +101,25 @@ runuser -u minicloud -- /opt/minicloud/.venv/bin/python -m minicloud backup --da
 
 ## Restoring
 
-Restoring only writes to an empty directory, so this moves the current data out of the way. It uses the newest backup. To use another, change the first line:
+Restoring only writes to an empty directory, so this restores to a new one, and then puts it in place of the current data. It uses the newest backup. To use another, change the second line:
 
 ```bash
+(
 backup=$(ls /var/backups/minicloud/*.tar | tail -n 1)
+set -e
+cd /
+install -d -o minicloud -g minicloud -m 700 /var/lib/minicloud.restored
+runuser -u minicloud -- /opt/minicloud/.venv/bin/python -m minicloud restore --data-dir /var/lib/minicloud.restored "$backup"
 systemctl stop minicloud
 if [ -e /var/lib/minicloud ]; then mv /var/lib/minicloud "/var/lib/minicloud.before-$(date +%Y-%m-%d-%H%M%S)"; fi
-install -d -o minicloud -g minicloud -m 700 /var/lib/minicloud
-cd /
-runuser -u minicloud -- /opt/minicloud/.venv/bin/python -m minicloud restore --data-dir /var/lib/minicloud "$backup"
+mv /var/lib/minicloud.restored /var/lib/minicloud
 systemctl start minicloud
+)
 ```
 
-Check that everything you need is there before you remove `/var/lib/minicloud.before-…`.
+The server keeps running until the backup has been restored. If the backup is damaged, or there isn't one, the commands stop there, and the service and its data are left as they were. Anything written since the backup was made is only in `/var/lib/minicloud.before-…`. Check that everything you need is there before you remove that directory.
 
-A damaged backup is refused, and leaves the directory empty. If restoring is interrupted, the server refuses to start on what is there: empty the directory and restore again.
+If restoring is interrupted, remove `/var/lib/minicloud.restored` and start again. The server refuses to start on data that was only partly restored.
 
 **Never put an older database beside newer object files.** When the server starts, it deletes every object file that the database doesn't mention, so newer objects would be lost. Always restore a whole backup.
 

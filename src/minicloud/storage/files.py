@@ -86,7 +86,11 @@ class Files:
         self._remove_unless_backed_up(unwanted)
 
     def _remove_unless_backed_up(self, names: set[str]) -> None:
-        """Remove files now or, if a backup may be about to copy them, when it has finished."""
+        """Remove files now or, if a backup may be about to copy them, when it has finished.
+
+        Never raises. The database has already changed, and an upload that seemed to fail here
+        would be discarded although it has been recorded.
+        """
         if not names:
             return
         try:
@@ -97,9 +101,18 @@ class Files:
                 waiting = bool(self._postponed)
                 self._postponed |= names
             if not waiting:
-                threading.Thread(target=self._remove_after_backup, daemon=True).start()
+                self._start_waiting()
         except OSError as error:
             _warn("could not check for a backup, so files were not removed", error)
+
+    def _start_waiting(self) -> None:
+        try:
+            threading.Thread(target=self._remove_after_backup, daemon=True).start()
+        except RuntimeError as error:
+            # There are too many threads, or the server is stopping. The next start removes them.
+            with self._lock:
+                self._postponed.clear()
+            _warn("could not wait for a backup, so files were not removed", error)
 
     def _remove_after_backup(self) -> None:
         # If the server stops first, the next start removes the files.
@@ -257,7 +270,7 @@ def _remove_file(path: Path) -> None:
         _warn("could not remove a file", error)
 
 
-def _warn(warning: str, error: OSError) -> None:
+def _warn(warning: str, error: Exception) -> None:
     _log.warning(json.dumps({"warning": warning, "error": str(error)}))
 
 

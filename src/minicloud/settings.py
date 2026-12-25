@@ -30,6 +30,8 @@ class Settings:
 class CopySettings:
     data_dir: Path
     file: Path
+    min_free: int
+    """How many bytes a backup must leave free on the disk that has the data."""
 
 
 def load_copy_settings(command: str, arguments: Sequence[str]) -> CopySettings:
@@ -42,8 +44,15 @@ def load_copy_settings(command: str, arguments: Sequence[str]) -> CopySettings:
     parser = argparse.ArgumentParser(prog=f"minicloud {command}", description=description)
     parser.add_argument("--data-dir", type=Path, required=True, help="the server's data directory")
     parser.add_argument("file", type=Path, help=file_help)
+    if command == "backup":
+        _add_min_free(
+            parser,
+            "refuse a backup, on the same disk as the data, that would leave less than this many "
+            "MiB free. Use the same number as the server",
+        )
     options = parser.parse_args(arguments)
-    return CopySettings(options.data_dir, options.file)
+    min_free = _min_free(options) if command == "backup" else 0
+    return CopySettings(options.data_dir, options.file, min_free)
 
 
 def load_settings(arguments: Sequence[str], environment: Mapping[str, str]) -> Settings:
@@ -57,15 +66,11 @@ def load_settings(arguments: Sequence[str], environment: Mapping[str, str]) -> S
     parser.add_argument(
         "--management-port", type=int, default=9001, help="port for the health check"
     )
-    parser.add_argument(
-        "--min-free-mib",
-        type=int,
-        default=1024,
-        help="refuse uploads that would leave less than this many MiB of the disk free",
+    _add_min_free(
+        parser, "refuse uploads that would leave less than this many MiB of the disk free"
     )
     options = parser.parse_args(arguments)
-    if options.min_free_mib < 0:
-        raise SettingsError("--min-free-mib can't be negative")
+    min_free = _min_free(options)
 
     region = environment.get("MINICLOUD_REGION", DEFAULT_REGION)
     # boto3 accepts only regions that could be part of a host name.
@@ -79,11 +84,22 @@ def load_settings(arguments: Sequence[str], environment: Mapping[str, str]) -> S
         host=options.host,
         port=options.port,
         management_port=options.management_port,
-        min_free=options.min_free_mib * 1024 * 1024,
+        min_free=min_free,
         region=region,
         admin_access_key_id=_required(environment, "MINICLOUD_ADMIN_ACCESS_KEY_ID"),
         admin_secret_access_key=_required(environment, "MINICLOUD_ADMIN_SECRET_ACCESS_KEY"),
     )
+
+
+def _add_min_free(parser: argparse.ArgumentParser, help_text: str) -> None:
+    parser.add_argument("--min-free-mib", type=int, default=1024, help=help_text)
+
+
+def _min_free(options: argparse.Namespace) -> int:
+    mib: int = options.min_free_mib
+    if mib < 0:
+        raise SettingsError("--min-free-mib can't be negative")
+    return mib * 1024 * 1024
 
 
 def _required(environment: Mapping[str, str], name: str) -> str:
