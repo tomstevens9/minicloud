@@ -64,11 +64,12 @@ Each one starts with acceptance tests, reviewed by a human before implementation
 ### 2. Multipart uploads
 
 - Create, upload part, list parts, complete and abort.
+- List a bucket's unfinished uploads, with prefix and pagination but not delimiter, so that abandoned ones can be found and aborted.
 - GetObject with `If-Match`, which `download_file` needs.
 - The schema version described under "Upgrades". A data directory from milestone 1 has none, and must still open.
 - A `README.md` with a quickstart and the supported operations.
 
-**Done when:** `upload_file` and `download_file` work on a 100 MB file with `boto3`'s default settings. An aborted upload leaves nothing on disk. A data directory written by milestone 1 opens with its objects intact, and one with a newer schema version is refused unchanged. The quickstart works from a clean checkout.
+**Done when:** `upload_file` and `download_file` work on a 100 MB file with `boto3`'s default settings. An aborted upload leaves nothing on disk. Every abandoned upload can be found and aborted after a restart. A data directory written by milestone 1 opens with its objects intact, and one with a newer schema version is refused unchanged. The quickstart works from a clean checkout.
 
 ### 3. Identity
 

@@ -18,9 +18,9 @@ history. Keep this file short: replace what is out of date, don't add a diary.
 
 ## Next step
 
-1. A human reviews the milestone 2 acceptance tests: `test_multipart.py`, `test_transfers.py` and
-   `test_upgrades.py` in `tests/acceptance/`. Until the server supports multipart uploads, they fail
-   and so does `make check`.
+1. A human reviews the milestone 2 acceptance tests: `test_multipart.py`, `test_list_uploads.py`,
+   `test_transfers.py` and `test_upgrades.py` in `tests/acceptance/`. Until the server supports
+   multipart uploads, they fail and so does `make check`.
 2. Once they are approved, implement the milestone without changing them.
 3. Write `README.md`, and follow its quickstart by hand from a clean checkout. No test covers it.
 
