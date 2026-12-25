@@ -149,6 +149,7 @@ An unsupported operation or setting returns an error. It never silently succeeds
 - CompleteMultipartUpload returns `/bucket/key`, URL-encoded, as the location. AWS returns a full URL.
 - A multipart upload with a composite checksum may have gaps between its part numbers. AWS returns a 500 error.
 - Responses to multipart requests leave out a key that XML can't represent, such as one with a control character, so that the client can still read the upload ID. AWS doesn't say what it does.
+- An upload that would leave too little free space on the disk gets a 507 `InsufficientStorage` error. S3 never runs out of space.
 - A bucket can trigger any function in the account without a separate Lambda permission.
 - The configured admin is not an IAM user, and may do everything. IAM requests that leave out `UserName` mean the caller, so from the admin they get a `ValidationError`. AWS answers them for the account's root user.
 - Users and roles have no paths other than `/`, tags, permissions boundaries, descriptions or session durations. Access keys are always active. Asking for any of these returns `NotImplemented`, which is not an IAM error in AWS.
@@ -183,12 +184,12 @@ Signature Version 4 needs the original secret key, so access keys can't be store
 - **Schema version: SQLite's `user_version`.** It is stored in the database file itself and can be read before touching any table. A database from milestone 1 has the value 0.
 
 - **IAM error codes:** AWS's documentation disagrees with itself. The IAM reference lists `UnrecognizedClientException` and `AccessDeniedException`, while the AWS CLI's documentation shows `InvalidClientTokenId` for an unknown key. We return `InvalidClientTokenId` and `AccessDenied`. For a clock that is wrong, the IAM reference has `RequestExpired` and the user guide describes a failed signature check. We return `SignatureDoesNotMatch`. None of these has been checked against real AWS.
+- **Nearly full disk: 507 `InsufficientStorage`.** S3 has no such limit, and its list of errors has nothing for it. The closest are `ServiceUnavailable` and `SlowDown`, but both are 503, which `boto3` retries, sending the whole upload again each time. It doesn't retry 507.
 
 ## Decisions still open
 
 Record each one here, with the reason, when it's made.
 
-- Which error an upload gets when the disk is nearly full (before milestone 4). S3 has no such limit, so this will be a difference from AWS.
 - Docker or rootless Podman (before milestone 5). Access to the Docker socket is equivalent to root on the host.
 - Which AWS API to follow for schedules: EventBridge rules or EventBridge Scheduler (before milestone 7).
 - How to render HTML and test in a browser (before milestone 8). A template library would be a new runtime dependency.

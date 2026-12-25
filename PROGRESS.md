@@ -9,8 +9,8 @@ history. Keep this file short: replace what is out of date, don't add a diary.
 |---|---|
 | 1. Object storage | Done, reviewed and merged into `main` |
 | 2. Multipart uploads | Done, reviewed and merged into `main` |
-| 3. Identity | Done on `milestone-3-identity`, waiting for review and merge |
-| 4. Deployment | **Next.** Not started |
+| 3. Identity | Done, reviewed and merged into `main` |
+| 4. Deployment | **In progress** on `milestone-4-deployment`. Acceptance tests written, waiting for human review |
 | 5. Functions | Not started |
 | 6. Events | Not started |
 | 7. Schedules | Not started |
@@ -18,11 +18,11 @@ history. Keep this file short: replace what is out of date, don't add a diary.
 
 ## Next step
 
-1. Review `milestone-3-identity` with the `review-branch` skill, and merge it.
-2. On a new branch, change the current milestone in `CLAUDE.md` to 4.
-3. Decide which error an upload gets when the disk is nearly full. See "Decisions still open" in
-   `SPEC.md`.
-4. Write the acceptance tests for milestone 4, and stop for a human to review them.
+1. A human reviews the acceptance tests for milestone 4: `test_health.py`, `test_full_disk.py`,
+   `test_backup.py`, `test_installation.py`, and the new options in `conftest.py`. The server doesn't
+   accept those options yet, so every acceptance test fails until they are added.
+2. Implement the milestone: the management port, the free space limit, backup and restore, then the
+   systemd unit and `docs/operations.md`.
 
 ## Known gaps
 
@@ -41,6 +41,7 @@ history. Keep this file short: replace what is out of date, don't add a diary.
 
 ## Working on this machine
 
+- The tests in `test_installation.py` need Podman and the internet.
 - `uv` is in `~/.local/bin`, which may not be on the `PATH`. Without it, `make check` fails with a
   misleading "Formatting: run 'make fix'".
 - `/tmp` is a small RAM disk with a quota, so the 1 GB transfer test can fail with "Disk quota
