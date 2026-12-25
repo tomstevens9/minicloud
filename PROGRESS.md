@@ -10,19 +10,17 @@ history. Keep this file short: replace what is out of date, don't add a diary.
 | 1. Object storage | Done, reviewed and merged into `main` |
 | 2. Multipart uploads | Done, reviewed and merged into `main` |
 | 3. Identity | Done, reviewed and merged into `main` |
-| 4. Deployment | Done on `milestone-4-deployment`, waiting for review and merge |
-| 5. Functions | **Next.** Not started |
+| 4. Deployment | Done, reviewed and merged into `main` |
+| 5. Functions | **In progress** on `milestone-5-functions`. The acceptance tests are written and wait for review |
 | 6. Events | Not started |
 | 7. Schedules | Not started |
 | 8. Console and doc site | Not started |
 
 ## Next step
 
-1. Review `milestone-4-deployment` with the `review-branch` skill, and merge it.
-2. On a new branch, change the current milestone in `CLAUDE.md` to 5.
-3. Decide between Docker and rootless Podman. See "Decisions still open" in `SPEC.md`. The service
-   has `NoNewPrivileges`, which may stop rootless Podman from working inside it.
-4. Write the acceptance tests for milestone 5, and stop for a human to review them.
+1. A human reviews the acceptance tests for milestone 5: the `test_function*.py` files, and the
+   additions to `conftest.py`. They fail until functions are implemented.
+2. Implement the milestone. "Decisions made" in `SPEC.md` says how containers run.
 
 ## Known gaps
 
