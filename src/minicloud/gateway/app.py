@@ -114,7 +114,13 @@ class Gateway:
         service = None
         refusal: Exception
         try:
-            service = signed_service(signed)
+            try:
+                service = signed_service(signed)
+            except S3Error:
+                if not iam.is_likely(signed):
+                    raise
+                service = "iam"
+                raise iam.unidentified_error(signed) from None
             if service == "iam":
                 return await iam.respond(request, signed, self._identity, self._region, request_id)
             return await self._respond_as_s3(request, signed, service)

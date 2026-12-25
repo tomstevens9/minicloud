@@ -466,3 +466,21 @@ def test_internal_error_is_reported_as_iam_does(storage: Storage, identity: Iden
     assert status == 500
     assert "<Code>ServiceFailure</Code>" in body
     assert "sqlite" not in body
+
+
+@pytest.mark.parametrize("authorization", ["AWS admin:signature", "AWS4-HMAC-SHA256 nonsense"])
+def test_iam_request_with_malformed_authorization_is_refused(
+    storage: Storage, identity: Identity, authorization: str
+) -> None:
+    """Without a credential scope, only the shape of the request says that it is for IAM."""
+
+    async def receive() -> Message:
+        return {"type": "http.request", "body": b"", "more_body": False}
+
+    status, _, body = call(
+        Gateway(identity, storage, REGION), "POST", "/", {"Authorization": authorization}, receive
+    )
+
+    assert status == 400
+    [error, _request_id] = parse(body.encode(), "ErrorResponse")
+    assert ("Code", "IncompleteSignature") in [(child.name, child.text) for child in error]

@@ -81,4 +81,8 @@ STEPS = [
         PRIMARY KEY (upload, number)
     ) STRICT;
     """,
+    # Milestone 3 added the identity component, which has a database of its own. Nothing changes
+    # here, but servers from milestone 2 look only at this version. They must refuse the data,
+    # because they would ignore its users.
+    "",
 ]

@@ -92,6 +92,7 @@ It prints the user's access key and secret. The secret can't be shown again. Cha
 - A new user has no permissions. A request is allowed if some statement allows it and none denies it.
 - `*` matches any text and `?` any one character, in actions and in ARNs.
 - Policies can contain `Version`, `Statement`, `Sid`, `Effect`, `Action` and `Resource`. One with anything else, such as `Condition`, is refused.
+- Check the spelling of each `Action`. As in AWS, a policy with one that doesn't exist is stored but that action matches nothing, so a misspelt `Deny` has no effect. Some differ from the operation's name: DeleteObjects needs `s3:DeleteObject`, and ListObjectsV2 needs `s3:ListBucket`. The [list of S3 actions](https://docs.aws.amazon.com/AmazonS3/latest/userguide/using-with-s3-policy-actions.html) has them all.
 - Someone who may read objects but not list the bucket gets "access denied" for an object that doesn't exist.
 - Access keys are stored unencrypted, because checking signatures needs the secret. Only the server's user can read the data directory. Keep it that way for any copies.
 

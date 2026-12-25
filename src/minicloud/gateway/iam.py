@@ -221,6 +221,21 @@ _OWNER_PARAMETERS = {Kind.USER: "UserName", Kind.ROLE: "RoleName"}
 # Requests
 
 
+def is_likely(signed: SignedRequest) -> bool:
+    """Whether a request that doesn't say which service it is for looks like one for IAM.
+
+    S3 has no operation with this method and path.
+    """
+    return signed.method == "POST" and signed.raw_path == b"/"
+
+
+def unidentified_error(signed: SignedRequest) -> IAMError:
+    """What to say to such a request, which has no usable Authorization header."""
+    if signed.header("authorization") is None:
+        return IAMError("MissingAuthenticationToken", "The request must be signed.")
+    return IAMError("IncompleteSignature", "The Authorization header is not valid.")
+
+
 async def respond(
     request: Request, signed: SignedRequest, identity: Identity, region: str, request_id: str
 ) -> Response:

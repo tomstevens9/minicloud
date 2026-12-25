@@ -84,11 +84,13 @@ _IAM_ERRORS = {
     "AccessDenied": 403,
     "DeleteConflict": 409,
     "EntityAlreadyExists": 409,
+    "IncompleteSignature": 400,
     # Not in AWS's list of IAM errors, but the AWS CLI's documentation shows it.
     "InvalidClientTokenId": 403,
     "LimitExceeded": 409,
     "MalformedPolicyDocument": 400,
     "MissingAction": 400,
+    "MissingAuthenticationToken": 403,
     "NoSuchEntity": 404,
     # Not one of AWS's. It is what S3 calls the same thing.
     "NotImplemented": 501,

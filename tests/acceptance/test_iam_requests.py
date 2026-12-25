@@ -16,16 +16,23 @@ import sqlite3
 import uuid
 from collections.abc import Callable
 from contextlib import closing
+from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, Any
 
+import boto3
 import pytest
-from botocore.awsrequest import AWSPreparedRequest
+from botocore import UNSIGNED
+from botocore.auth import SigV4Auth
+from botocore.awsrequest import AWSPreparedRequest, AWSRequest
+from botocore.config import Config
+from botocore.credentials import Credentials
 from botocore.exceptions import ClientError
 from mypy_boto3_iam import IAMClient
 
 if TYPE_CHECKING:
     from conftest import Installation, Server
 
+MILESTONE_2_VERSION = 2
 NEWER_VERSION = 1_000_000
 ALLOW_ALL = {"Effect": "Allow", "Action": "*", "Resource": "*"}
 POLICY = json.dumps({"Version": "2012-10-17", "Statement": [ALLOW_ALL]})
@@ -63,6 +70,65 @@ def test_unknown_access_key_is_refused(server: Server) -> None:
         server.iam(access_key_id="AKIAUNKNOWN000000000").list_users()
 
     assert_error(caught.value, "InvalidClientTokenId", 403)
+
+
+def test_unsigned_request_is_refused(server: Server) -> None:
+    anonymous = boto3.client(
+        "iam",
+        endpoint_url=server.endpoint_url,
+        region_name="home-1",
+        config=Config(signature_version=UNSIGNED),
+    )
+
+    with pytest.raises(ClientError) as caught:
+        anonymous.list_users()
+
+    assert_error(caught.value, "MissingAuthenticationToken", 403)
+
+
+@pytest.mark.parametrize("minutes", [-14, 14])
+def test_clock_within_15_minutes_is_accepted(server: Server, minutes: int) -> None:
+    client = client_with_clock_offset(server, timedelta(minutes=minutes))
+
+    assert client.list_users()["ResponseMetadata"]["HTTPStatusCode"] == 200
+
+
+@pytest.mark.parametrize("minutes", [-16, 16])
+def test_clock_more_than_15_minutes_out_is_refused(server: Server, minutes: int) -> None:
+    """See "Decisions made" in SPEC.md for the choice of error."""
+    client = client_with_clock_offset(server, timedelta(minutes=minutes))
+
+    with pytest.raises(ClientError) as caught:
+        client.list_users()
+
+    assert_error(caught.value, "SignatureDoesNotMatch", 403)
+
+
+def client_with_clock_offset(server: Server, offset: timedelta) -> IAMClient:
+    """A client with the right credentials whose clock is wrong by `offset`."""
+    client = server.iam()
+    signer = SigV4Auth(
+        Credentials(server.access_key_id, server.secret_access_key), "iam", client.meta.region_name
+    )
+
+    def sign_again(request: AWSRequest, **_: Any) -> None:
+        timestamp = (datetime.now(UTC) + offset).strftime("%Y%m%dT%H%M%SZ")
+        request.context["timestamp"] = timestamp
+        del request.headers["Authorization"]
+        del request.headers["X-Amz-Date"]
+        request.headers["X-Amz-Date"] = timestamp
+        signature = signer.signature(
+            signer.string_to_sign(request, signer.canonical_request(request)), request
+        )
+        signed_headers = signer.signed_headers(signer.headers_to_sign(request))
+        request.headers["Authorization"] = (
+            f"AWS4-HMAC-SHA256 Credential={signer.scope(request)}, "
+            f"SignedHeaders={signed_headers}, Signature={signature}"
+        )
+
+    # boto3 signs on this event too, and handlers run in the order they were registered.
+    client.meta.events.register("request-created.iam", sign_again)
+    return client
 
 
 def test_body_changed_after_signing_is_refused(server: Server, iam: IAMClient) -> None:
@@ -145,6 +211,14 @@ def test_request_signed_for_another_region_is_refused(server: Server) -> None:
             ),
             id="CreateRole-MaxSessionDuration",
         ),
+        pytest.param(
+            lambda iam, name: iam.create_role(
+                RoleName=f"{name}-new",
+                AssumeRolePolicyDocument=TRUST_POLICY,
+                Description="Makes thumbnails",
+            ),
+            id="CreateRole-Description",
+        ),
         pytest.param(lambda iam, _: iam.list_users(PathPrefix="/team/"), id="ListUsers-PathPrefix"),
     ],
 )
@@ -189,6 +263,20 @@ def test_everything_survives_the_server_being_killed(installation: Installation)
                 access_key_id=deleted.access_key_id, secret_access_key=deleted.secret_access_key
             ).list_buckets()
         assert_error(caught.value, "InvalidAccessKeyId", 403)
+
+
+def test_server_from_milestone_2_refuses_the_data(installation: Installation) -> None:
+    """It knows nothing about users, so it would run as if there were none.
+
+    It looks only at the version of the storage database, and refuses any above its own.
+    """
+    with installation.run():
+        pass
+
+    database = installation.data_dir / "storage" / "metadata.sqlite3"
+    with closing(sqlite3.connect(database)) as connection:
+        [version] = connection.execute("PRAGMA user_version").fetchone()
+    assert version > MILESTONE_2_VERSION
 
 
 def test_identities_from_a_newer_server_are_refused_and_unchanged(
