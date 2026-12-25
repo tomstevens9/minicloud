@@ -8,7 +8,7 @@ history. Keep this file short: replace what is out of date, don't add a diary.
 | Milestone | State |
 |---|---|
 | 1. Object storage | Done, reviewed and merged into `main` |
-| 2. Multipart uploads | **Next.** Not started |
+| 2. Multipart uploads | **In progress** on `milestone-2-multipart`. Acceptance tests written, waiting for review |
 | 3. Identity | Not started |
 | 4. Deployment | Not started |
 | 5. Functions | Not started |
@@ -18,9 +18,11 @@ history. Keep this file short: replace what is out of date, don't add a diary.
 
 ## Next step
 
-1. On a new branch, change the current milestone in `CLAUDE.md` to 2.
-2. Write the acceptance tests for milestone 2, checking expected behaviour against AWS's documentation.
-3. Stop for a human to review them before writing any server code.
+1. A human reviews the milestone 2 acceptance tests: `test_multipart.py`, `test_transfers.py` and
+   `test_upgrades.py` in `tests/acceptance/`. Until the server supports multipart uploads, they fail
+   and so does `make check`.
+2. Once they are approved, implement the milestone without changing them.
+3. Write `README.md`, and follow its quickstart by hand from a clean checkout. No test covers it.
 
 ## Known gaps
 

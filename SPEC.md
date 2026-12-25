@@ -64,6 +64,7 @@ Each one starts with acceptance tests, reviewed by a human before implementation
 ### 2. Multipart uploads
 
 - Create, upload part, list parts, complete and abort.
+- GetObject with `If-Match`, which `download_file` needs.
 - The schema version described under "Upgrades". A data directory from milestone 1 has none, and must still open.
 - A `README.md` with a quickstart and the supported operations.
 
@@ -157,6 +158,8 @@ Observed from `boto3` 1.45.8 against a plain HTTP endpoint on `localhost`:
 - `put_object` sends `Expect: 100-continue`.
 - `delete_objects` sends `x-amz-checksum-crc32`, not the `Content-MD5` that AWS's documentation asks for. Accept either.
 - `bucket.objects.all()` uses ListObjects, and `.delete()` on it uses DeleteObjects.
+- `upload_file` splits files of 8 MiB or more into 8 MiB parts, and sends several at once. It creates the upload with `x-amz-checksum-algorithm: CRC32`, and lists each part's CRC32 when completing it. `create_multipart_upload` called directly asks for no checksum, but `upload_part` still sends a CRC32.
+- `download_file` fetches large objects as several ranges, each with `If-Match` set to the ETag from HeadObject.
 - IAM uses form-encoded POST requests. Lambda uses REST paths with JSON.
 
 Signature Version 4 needs the original secret key, so access keys can't be stored as hashes. Restrict the data directory to the server's user.
@@ -165,6 +168,7 @@ Signature Version 4 needs the original secret key, so access keys can't be store
 
 - **HTTP framework: Starlette on uvicorn.** uvicorn sends `100 Continue` only when the app starts reading the body, so a bad signature can be refused before the upload. Both are small and pure Python, and the ASGI interface lets the server be replaced. Route on `raw_path`, because Starlette's normal path is already decoded.
 - **Region: `home-1`, configurable.** There is only one region, so its name should say where it is. `boto3` accepts any name for S3, IAM and Lambda, but clients must set it. `MINICLOUD_REGION` changes it. Requests signed for another region are rejected. Where AWS treats `us-east-1` specially, follow the other regions: re-creating a bucket you own returns 409 `BucketAlreadyOwnedByYou`.
+- **Schema version: SQLite's `user_version`.** It is stored in the database file itself and can be read before touching any table. A database from milestone 1 has the value 0.
 
 ## Decisions still open
 
