@@ -10,6 +10,7 @@ from minicloud.identity.errors import (
     MalformedPolicy,
 )
 from minicloud.identity.models import AccessKey, AccessKeyInfo, Entity, Kind, Page, entity_arn
+from minicloud.identity.snapshot import snapshot
 from minicloud.identity.store import Identity
 
 __all__ = [
@@ -27,4 +28,5 @@ __all__ = [
     "MalformedPolicy",
     "Page",
     "entity_arn",
+    "snapshot",
 ]

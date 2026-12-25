@@ -2,7 +2,7 @@
 
 AWS-compatible object storage, with users and permissions, that runs on one Linux machine. You use it with AWS's own tools, such as `boto3`, pointed at your own server. Functions and a web console are planned: see [SPEC.md](SPEC.md) for the scope and [PROGRESS.md](PROGRESS.md) for what works today.
 
-It is still being built. There is no safe way to back up a running server yet, and it must not be exposed to the internet.
+It is still being built, and must not be exposed to the internet. To run it as a service, back it up and upgrade it, follow the [operations guide](docs/operations.md).
 
 ## Quickstart
 
@@ -94,7 +94,7 @@ It prints the user's access key and secret. The secret can't be shown again. Cha
 - Policies can contain `Version`, `Statement`, `Sid`, `Effect`, `Action` and `Resource`. One with anything else, such as `Condition`, is refused.
 - Check the spelling of each `Action`. As in AWS, a policy with one that doesn't exist is stored but that action matches nothing, so a misspelt `Deny` has no effect. Some differ from the operation's name: DeleteObjects needs `s3:DeleteObject`, and ListObjectsV2 needs `s3:ListBucket`. The [list of S3 actions](https://docs.aws.amazon.com/AmazonS3/latest/userguide/using-with-s3-policy-actions.html) has them all.
 - Someone who may read objects but not list the bucket gets "access denied" for an object that doesn't exist.
-- Access keys are stored unencrypted, because checking signatures needs the secret. Only the server's user can read the data directory. Keep it that way for any copies.
+- Access keys are stored unencrypted, because checking signatures needs the secret. Only the server's user can read the data directory and its backups. Keep it that way for any copies.
 
 ## Settings
 
@@ -102,14 +102,16 @@ It prints the user's access key and secret. The secret can't be shown again. Cha
 |---|---|---|
 | `--data-dir` | Required | Where everything is stored. Only one server can use it at a time |
 | `--host` | `127.0.0.1` | Address to listen on. Traffic is not encrypted, so think before changing it |
-| `--port` | `9000` | Port to listen on |
+| `--port` | `9000` | Port for AWS requests |
+| `--management-port` | `9001` | Port for the health check, `GET /health` |
+| `--min-free-mib` | `1024` | Uploads that would leave less than this many MiB of the disk free are refused, with a 507 `InsufficientStorage` error |
 | `MINICLOUD_ADMIN_ACCESS_KEY_ID` | Required | The admin's access key |
 | `MINICLOUD_ADMIN_SECRET_ACCESS_KEY` | Required | The admin's secret |
 | `MINICLOUD_REGION` | `home-1` | The region that clients must use |
 
 The names starting with `MINICLOUD_` are environment variables, which keeps the secret out of the list of processes.
 
-A newer server upgrades the data directory when it starts. After that, older servers can't use it.
+A newer server upgrades the data directory when it starts. After that, older servers can't use it, so [make a backup](docs/operations.md#backing-up) first.
 
 ## Supported operations
 
@@ -167,4 +169,4 @@ Keys are URL-encoded in the listing because some characters can't appear in an X
 
 ## Development
 
-`make check` runs the formatter, linter, type checker, other static checks and all tests. GitHub runs it on every pull request. The rules for contributing are in [CLAUDE.md](CLAUDE.md).
+`make check` runs the formatter, linter, type checker, other static checks and all tests. Some of them need [Podman](https://podman.io/docs/installation) and the internet. GitHub runs it on every pull request. The rules for contributing are in [CLAUDE.md](CLAUDE.md).

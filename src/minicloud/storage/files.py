@@ -15,7 +15,9 @@ from pathlib import Path
 from types import TracebackType
 from typing import BinaryIO, Self
 
+from minicloud.storage.backup_lock import BackupLock
 from minicloud.storage.models import Digests
+from minicloud.storage.space import Reservation, Space, full_disk_refused
 
 _log = logging.getLogger("minicloud.storage")
 
@@ -25,17 +27,30 @@ _CHUNK = 1024 * 1024
 class Files:
     """A directory of files. One that is being read is only removed once it is closed."""
 
-    def __init__(self, directory: Path) -> None:
+    def __init__(self, directory: Path, space: Space, backup_lock: BackupLock) -> None:
         directory.mkdir(exist_ok=True)
         self._directory = directory
-        # Protects the two below. It is never held while waiting for the disk.
+        self._space = space
+        self._backup_lock = backup_lock
+        # Protects the three below. It is never held while waiting for the disk.
         self._lock = threading.Lock()
         self._readers: Counter[str] = Counter()
         self._unwanted: set[str] = set()
+        # Files to remove once a backup has finished. A thread waits for that if there are any.
+        self._postponed: set[str] = set()
 
-    def create(self, record: Callable[[str, int, Digests], None]) -> "Upload":
-        """Start writing a file. `record` gets its name, size and checksums when it is complete."""
-        return Upload(self._directory / uuid.uuid4().hex, record)
+    def create(self, record: Callable[[str, int, Digests], None], size: int) -> "Upload":
+        """Start writing a file of about this size.
+
+        `record` gets its name, real size and checksums when it is complete.
+        """
+        reservation = self._space.reserve(size)
+        try:
+            with full_disk_refused():
+                return Upload(self._directory / uuid.uuid4().hex, record, reservation)
+        except BaseException:
+            reservation.release()
+            raise
 
     def open(self, files: Sequence[tuple[str, int]]) -> "ObjectReader":
         """Read files, given by name and size, as if they were one.
@@ -55,13 +70,10 @@ class Files:
         with self._lock:
             in_use = {name for name in unwanted if self._readers[name]}
             self._unwanted |= in_use
-        for name in unwanted - in_use:
-            _remove_file(self._directory / name)
+        self._remove_unless_backed_up(unwanted - in_use)
 
     def remove_all_except(self, known: set[str]) -> None:
-        for path in self._directory.iterdir():
-            if path.name not in known:
-                _remove_file(path)
+        self._remove_unless_backed_up({path.name for path in self._directory.iterdir()} - known)
 
     def _release(self, names: list[str]) -> None:
         with self._lock:
@@ -71,7 +83,33 @@ class Files:
                 del self._readers[name]
             unwanted = finished & self._unwanted
             self._unwanted -= unwanted
-        for name in unwanted:
+        self._remove_unless_backed_up(unwanted)
+
+    def _remove_unless_backed_up(self, names: set[str]) -> None:
+        """Remove files now or, if a backup may be about to copy them, when it has finished."""
+        if not names:
+            return
+        try:
+            with self._backup_lock.for_removal(wait=False):
+                self._remove_files(names)
+        except BlockingIOError:
+            with self._lock:
+                waiting = bool(self._postponed)
+                self._postponed |= names
+            if not waiting:
+                threading.Thread(target=self._remove_after_backup, daemon=True).start()
+        except OSError as error:
+            _warn("could not check for a backup, so files were not removed", error)
+
+    def _remove_after_backup(self) -> None:
+        # If the server stops first, the next start removes the files.
+        with self._backup_lock.for_removal(wait=True):
+            with self._lock:
+                names, self._postponed = self._postponed, set()
+            self._remove_files(names)
+
+    def _remove_files(self, names: set[str]) -> None:
+        for name in names:
             _remove_file(self._directory / name)
 
 
@@ -81,9 +119,15 @@ class Upload:
     If a request is cancelled, the block may be left while another thread is still in commit().
     """
 
-    def __init__(self, path: Path, record: Callable[[str, int, Digests], None]) -> None:
+    def __init__(
+        self,
+        path: Path,
+        record: Callable[[str, int, Digests], None],
+        reservation: Reservation,
+    ) -> None:
         self._path = path
         self._record = record
+        self._reservation = reservation
         self._file = path.open("xb")
         self._size = 0
         self._md5 = hashlib.md5(usedforsecurity=False)
@@ -103,6 +147,7 @@ class Upload:
         exception_traceback: TracebackType | None,
     ) -> None:
         with self._finishing:
+            self._reservation.release()
             if self._committed:
                 return
             # Closing writes out any buffered data, which fails if the disk is full.
@@ -111,7 +156,9 @@ class Upload:
             _remove_file(self._path)
 
     def write(self, data: bytes | bytearray) -> None:
-        self._file.write(data)
+        with full_disk_refused():
+            self._file.write(data)
+        self._reservation.use(len(data))
         self._size += len(data)
         self._md5.update(data)
         self._sha256.update(data)
@@ -127,7 +174,7 @@ class Upload:
 
     def commit(self) -> None:
         """Record the file, once it is safely on disk."""
-        with self._finishing:
+        with self._finishing, full_disk_refused():
             # This fails if the upload has already been discarded, because the file is closed.
             self._file.flush()
             os.fsync(self._file.fileno())
@@ -207,7 +254,11 @@ def _remove_file(path: Path) -> None:
     try:
         path.unlink(missing_ok=True)
     except OSError as error:
-        _log.warning(json.dumps({"warning": "could not remove a file", "error": str(error)}))
+        _warn("could not remove a file", error)
+
+
+def _warn(warning: str, error: OSError) -> None:
+    _log.warning(json.dumps({"warning": warning, "error": str(error)}))
 
 
 def _flush_directory(path: Path) -> None:

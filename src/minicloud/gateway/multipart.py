@@ -54,7 +54,9 @@ async def upload_part(call: Call) -> Response:
         raise S3Error("InvalidArgument", f"partNumber must be from 1 to {_MAX_PARTS}.")
     digests = await receive_upload(
         call,
-        lambda: call.storage.create_part(call.bucket, call.key, call.query["uploadId"], number),
+        lambda size: call.storage.create_part(
+            call.bucket, call.key, call.query["uploadId"], number, size
+        ),
     )
     headers = {"ETag": f'"{digests.md5}"'}
     if call.header("x-amz-checksum-crc32") is not None:

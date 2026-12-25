@@ -24,6 +24,7 @@ from minicloud.storage import (
     BucketExists,
     BucketNotEmpty,
     BucketNotFound,
+    InsufficientStorage,
     InvalidBucketName,
     InvalidKey,
     KeyTooLong,
@@ -41,6 +42,7 @@ _STORAGE_ERRORS: dict[type[StorageError], str] = {
     BucketExists: "BucketAlreadyOwnedByYou",
     BucketNotEmpty: "BucketNotEmpty",
     BucketNotFound: "NoSuchBucket",
+    InsufficientStorage: "InsufficientStorage",
     InvalidBucketName: "InvalidBucketName",
     # AWS says such keys are not valid, but not which error they get.
     InvalidKey: "InvalidURI",

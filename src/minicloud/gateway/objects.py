@@ -34,7 +34,7 @@ async def put_object(call: Call) -> Response:
     keep_crc32 = call.header("x-amz-checksum-crc32") is not None
     properties = object_properties(call, keep_crc32=keep_crc32)
     digests = await receive_upload(
-        call, lambda: call.storage.create_upload(call.bucket, call.key, properties)
+        call, lambda size: call.storage.create_upload(call.bucket, call.key, properties, size)
     )
     headers = {"ETag": f'"{digests.md5}"'}
     if keep_crc32:
@@ -55,15 +55,18 @@ def object_properties(call: Call, *, keep_crc32: bool) -> ObjectProperties:
     )
 
 
-async def receive_upload(call: Call, create: Callable[[], Upload]) -> Digests:
-    """Store the body of a request, after checking it against every checksum the client sent."""
+async def receive_upload(call: Call, create: Callable[[int], Upload]) -> Digests:
+    """Store the body of a request, after checking it against every checksum the client sent.
+
+    `create` gets the size of the body.
+    """
     length = call.header("content-length")
     if length is None or not length.isdecimal():
         raise S3Error("MissingContentLength")
     if int(length) > _MAX_UPLOAD:
         raise S3Error("EntityTooLarge")
 
-    with await run_in_threadpool(create) as upload:
+    with await run_in_threadpool(create, int(length)) as upload:
         waiting = bytearray()
         async for chunk in call.request.stream():
             waiting += chunk

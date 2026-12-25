@@ -4,6 +4,7 @@ from minicloud.storage.errors import (
     BucketExists,
     BucketNotEmpty,
     BucketNotFound,
+    InsufficientStorage,
     InvalidBucketName,
     InvalidKey,
     KeyTooLong,
@@ -28,6 +29,7 @@ from minicloud.storage.models import (
     PartListing,
     UploadListing,
 )
+from minicloud.storage.snapshot import snapshot
 from minicloud.storage.store import DataDirectoryInUse, Storage
 
 __all__ = [
@@ -38,6 +40,7 @@ __all__ = [
     "CompletedPart",
     "DataDirectoryInUse",
     "Digests",
+    "InsufficientStorage",
     "InvalidBucketName",
     "InvalidKey",
     "KeyTooLong",
@@ -58,4 +61,5 @@ __all__ = [
     "Upload",
     "UploadListing",
     "UploadNotFound",
+    "snapshot",
 ]

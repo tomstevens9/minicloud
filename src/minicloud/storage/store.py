@@ -25,6 +25,7 @@ from typing import Any
 
 from minicloud.database import Database
 from minicloud.storage import schema
+from minicloud.storage.backup_lock import BackupLock
 from minicloud.storage.errors import (
     BucketExists,
     BucketNotEmpty,
@@ -49,6 +50,8 @@ from minicloud.storage.models import (
     UploadListing,
 )
 from minicloud.storage.names import check_bucket_name, check_key, check_metadata
+from minicloud.storage.snapshot import BACKUP_LOCK, DATABASE, OBJECTS
+from minicloud.storage.space import Space, full_disk_refused
 
 # The smallest that any part except the last may be.
 _MIN_PART = 5 * 1024 * 1024
@@ -74,7 +77,8 @@ class DataDirectoryInUse(Exception):
 class Storage:
     """Safe to use from several threads. Every method blocks on the disk."""
 
-    def __init__(self, directory: Path) -> None:
+    def __init__(self, directory: Path, min_free: int = 0) -> None:
+        """Uploads that would leave less than `min_free` bytes free on the disk are refused."""
         directory.mkdir(parents=True, exist_ok=True)
         self._lock_file = (directory / "lock").open("wb")
         try:
@@ -84,16 +88,23 @@ class Storage:
             raise DataDirectoryInUse from None
 
         try:
-            self._database = Database(directory / "metadata.sqlite3", schema.STEPS)
+            self._database = Database(directory / DATABASE, schema.STEPS)
         except BaseException:
             self._lock_file.close()
             raise
-        self._files = Files(directory / "objects")
+        backup_lock = BackupLock(directory / BACKUP_LOCK)
+        backup_lock.create()
+        self._space = Space(directory, min_free)
+        self._files = Files(directory / OBJECTS, self._space, backup_lock)
         self._remove_leftover_files()
 
     def close(self) -> None:
         self._database.close()
         self._lock_file.close()
+
+    def check(self) -> None:
+        """Raise an exception unless this component can work."""
+        self._database.check()
 
     # Buckets
 
@@ -130,12 +141,19 @@ class Storage:
 
     # Objects
 
-    def create_upload(self, bucket: str, key: str, properties: ObjectProperties) -> Upload:
-        """Start writing an object. It doesn't exist until the upload is committed."""
+    def create_upload(
+        self, bucket: str, key: str, properties: ObjectProperties, size: int = 0
+    ) -> Upload:
+        """Start writing an object. It doesn't exist until the upload is committed.
+
+        Space is kept for `size` bytes.
+        """
         check_key(key)
         check_metadata(properties.metadata)
         self.check_bucket(bucket)
-        return self._files.create(functools.partial(self._record_object, bucket, key, properties))
+        return self._files.create(
+            functools.partial(self._record_object, bucket, key, properties), size
+        )
 
     def open_object(self, bucket: str, key: str) -> tuple[ObjectInfo, ObjectReader]:
         """Return an object's details and a reader, which the caller must close.
@@ -197,8 +215,10 @@ class Storage:
         # exist, so IDs must sort by age. The random part makes them impossible to guess.
         upload_id = f"{time.time_ns():016x}{uuid.uuid4().hex}"
         started_at = _now()
-        with self._database.transaction() as database:
+        with full_disk_refused(), self._database.transaction() as database:
             _require_bucket(database, bucket)
+            # This writes next to nothing, but its parts would be refused.
+            self._space.reserve(0)
             database.execute(
                 "INSERT INTO uploads VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
                 (
@@ -214,12 +234,17 @@ class Storage:
             )
         return MultipartUpload(key, upload_id, properties.keep_crc32, _to_datetime(started_at))
 
-    def create_part(self, bucket: str, key: str, upload_id: str, number: int) -> Upload:
-        """Start writing a part. When committed, it replaces any part with the same number."""
+    def create_part(
+        self, bucket: str, key: str, upload_id: str, number: int, size: int = 0
+    ) -> Upload:
+        """Start writing a part. When committed, it replaces any part with the same number.
+
+        Space is kept for `size` bytes.
+        """
         with self._database.transaction() as database:
             _find_upload(database, bucket, key, upload_id)
         return self._files.create(
-            functools.partial(self._record_part, bucket, key, upload_id, number)
+            functools.partial(self._record_part, bucket, key, upload_id, number), size
         )
 
     def list_parts(

@@ -185,6 +185,8 @@ Signature Version 4 needs the original secret key, so access keys can't be store
 
 - **IAM error codes:** AWS's documentation disagrees with itself. The IAM reference lists `UnrecognizedClientException` and `AccessDeniedException`, while the AWS CLI's documentation shows `InvalidClientTokenId` for an unknown key. We return `InvalidClientTokenId` and `AccessDenied`. For a clock that is wrong, the IAM reference has `RequestExpired` and the user guide describes a failed signature check. We return `SignatureDoesNotMatch`. None of these has been checked against real AWS.
 - **Nearly full disk: 507 `InsufficientStorage`.** S3 has no such limit, and its list of errors has nothing for it. The closest are `ServiceUnavailable` and `SlowDown`, but both are 503, which `boto3` retries, sending the whole upload again each time. It doesn't retry 507.
+- **A backup is one tar file, with a list of SHA-256 checksums at the end.** One that was cut short or changed is recognised, and restoring it is refused. It appears under its name only when it is complete.
+- **The server doesn't remove object files during a backup.** The backup command is a separate process, and holds a lock on the data directory. Files that would have been removed wait until it is released. A server from milestone 3 would ignore the lock, so milestone 4 raises the schema version.
 
 ## Decisions still open
 

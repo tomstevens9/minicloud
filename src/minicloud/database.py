@@ -6,10 +6,11 @@ that has been released: add another one. New databases go through every step too
 tested all the time.
 """
 
+import errno
 import sqlite3
 import threading
 from collections.abc import Iterator, Sequence
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
 from pathlib import Path
 
 
@@ -28,6 +29,11 @@ class Database:
         with self._lock:
             self._connection.close()
 
+    def check(self) -> None:
+        """Raise an exception unless a transaction that changes something could start."""
+        with self.transaction():
+            pass
+
     @contextmanager
     def transaction(self) -> Iterator[sqlite3.Connection]:
         """Everything in the block is stored durably when it ends, or nothing if it raises."""
@@ -41,6 +47,18 @@ class Database:
                 if self._connection.in_transaction:
                     self._connection.execute("ROLLBACK")
                 raise
+
+
+def copy_database(source: Path, target: Path) -> None:
+    """Copy a database as it is at one moment, even if a server is changing it."""
+    if not source.exists():
+        raise FileNotFoundError(errno.ENOENT, "there is no database", str(source))
+    # Without mode=rw, a missing database would be created.
+    with (
+        closing(sqlite3.connect(f"{source.absolute().as_uri()}?mode=rw", uri=True)) as original,
+        closing(sqlite3.connect(target)) as copy,
+    ):
+        original.backup(copy)
 
 
 def _open(path: Path, steps: Sequence[str]) -> sqlite3.Connection:
