@@ -10,13 +10,14 @@ import base64
 import fcntl
 import hashlib
 import json
+import logging
 import os
 import sqlite3
 import threading
 import uuid
 import zlib
 from collections.abc import Iterable, Iterator
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from datetime import UTC, datetime
 from pathlib import Path
 from types import TracebackType
@@ -25,6 +26,8 @@ from typing import Any, BinaryIO, Self
 from minicloud.storage.errors import BucketExists, BucketNotEmpty, BucketNotFound, ObjectNotFound
 from minicloud.storage.models import Bucket, Digests, Listing, ObjectInfo, ObjectProperties
 from minicloud.storage.names import check_bucket_name, check_key, check_metadata
+
+_log = logging.getLogger("minicloud.storage")
 
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS buckets (
@@ -185,7 +188,7 @@ class Storage:
                     (bucket, key.encode()),
                 ).fetchall()
         for (name,) in files:
-            (self._files / name).unlink(missing_ok=True)
+            _remove_file(self._files / name)
 
     # Internals
 
@@ -214,7 +217,7 @@ class Storage:
                 ),
             )
         if replaced:
-            (self._files / replaced[0]).unlink(missing_ok=True)
+            _remove_file(self._files / replaced[0])
 
     @contextmanager
     def _transaction(self) -> Iterator[sqlite3.Connection]:
@@ -233,11 +236,14 @@ class Storage:
         known = {name for (name,) in self._database.execute("SELECT file FROM objects")}
         for path in self._files.iterdir():
             if path.name not in known:
-                path.unlink()
+                _remove_file(path)
 
 
 class Upload:
-    """An object being written. Leaving the `with` block without committing discards it."""
+    """An object being written. Leaving the `with` block without committing discards it.
+
+    If a request is cancelled, the block may be left while another thread is still in commit().
+    """
 
     def __init__(
         self, storage: Storage, path: Path, bucket: str, key: str, properties: ObjectProperties
@@ -253,6 +259,8 @@ class Upload:
         self._sha256 = hashlib.sha256()
         self._crc32 = 0
         self._committed = False
+        # Held while committing or discarding, so that they can't both happen.
+        self._finishing = threading.Lock()
 
     def __enter__(self) -> Self:
         return self
@@ -263,9 +271,13 @@ class Upload:
         exception: BaseException | None,
         exception_traceback: TracebackType | None,
     ) -> None:
-        self._file.close()
-        if not self._committed:
-            self.path.unlink(missing_ok=True)
+        with self._finishing:
+            if self._committed:
+                return
+            # Closing writes out any buffered data, which fails if the disk is full.
+            with suppress(OSError):
+                self._file.close()
+            _remove_file(self.path)
 
     def write(self, data: bytes | bytearray) -> None:
         self._file.write(data)
@@ -284,12 +296,22 @@ class Upload:
 
     def commit(self) -> None:
         """Make the object visible, once it is safely on disk."""
-        self._file.flush()
-        os.fsync(self._file.fileno())
-        self._file.close()
-        _flush_directory(self.path.parent)
-        self._storage._record_object(self, self._size, self.digests())
-        self._committed = True
+        with self._finishing:
+            # This fails if the upload has already been discarded, because the file is closed.
+            self._file.flush()
+            os.fsync(self._file.fileno())
+            self._file.close()
+            _flush_directory(self.path.parent)
+            self._storage._record_object(self, self._size, self.digests())
+            self._committed = True
+
+
+def _remove_file(path: Path) -> None:
+    """Remove a file that no object uses. If that fails, the next start tries again."""
+    try:
+        path.unlink(missing_ok=True)
+    except OSError as error:
+        _log.warning(json.dumps({"warning": "could not remove a file", "error": str(error)}))
 
 
 def _flush_directory(path: Path) -> None:
