@@ -1,5 +1,6 @@
 """The ASGI application: one request in, one response and one log line out."""
 
+import functools
 import json
 import logging
 import time
@@ -11,7 +12,7 @@ from starlette.requests import ClientDisconnect, Request
 from starlette.responses import Response
 from starlette.types import Message, Receive, Scope, Send
 
-from minicloud.gateway.call import Call
+from minicloud.gateway.call import Call, arn
 from minicloud.gateway.errors import S3Error
 from minicloud.gateway.routing import check_headers, choose_operation, parse_query, parse_target
 from minicloud.gateway.signature import SignedRequest, authenticate
@@ -22,6 +23,7 @@ from minicloud.storage import (
     BucketNotEmpty,
     BucketNotFound,
     InvalidBucketName,
+    InvalidKey,
     KeyTooLong,
     MetadataTooLarge,
     ObjectNotFound,
@@ -34,6 +36,8 @@ _STORAGE_ERRORS: dict[type[StorageError], str] = {
     BucketNotEmpty: "BucketNotEmpty",
     BucketNotFound: "NoSuchBucket",
     InvalidBucketName: "InvalidBucketName",
+    # AWS says such keys are not valid, but not which error they get.
+    InvalidKey: "InvalidURI",
     KeyTooLong: "KeyTooLongError",
     MetadataTooLarge: "MetadataTooLarge",
     ObjectNotFound: "NoSuchKey",
@@ -125,9 +129,12 @@ class Gateway:
         target = parse_target(scope["raw_path"])
         query = parse_query(scope["query_string"])
         operation = choose_operation(request.method, target, query)
-        if not self._identity.is_allowed(caller, operation.action, target.arn):
+        is_allowed = functools.partial(self._identity.is_allowed, caller, operation.action)
+        if not operation.checks_each_object and not is_allowed(arn(target.bucket, target.key)):
             raise S3Error("AccessDenied")
-        call = Call(self._storage, self._region, request, target.bucket, target.key, query)
+        call = Call(
+            self._storage, self._region, request, target.bucket, target.key, query, is_allowed
+        )
         check_headers(call, operation)
         return await operation.handle(call)
 

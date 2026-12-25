@@ -3,46 +3,61 @@
 from starlette.concurrency import run_in_threadpool
 from starlette.responses import Response
 
-from minicloud.gateway.call import Call, xml_response
+from minicloud.gateway.call import Call, arn, xml_response
 from minicloud.gateway.errors import S3Error
-from minicloud.gateway.xml import Element, parse
+from minicloud.gateway.xml import Content, Element, parse
 
 _MAX_KEYS = 1000
+# https://www.w3.org/TR/xmlschema-2/#boolean
+_BOOLEANS = {"true": True, "1": True, "false": False, "0": False}
 
 
 async def delete_objects(call: Call) -> Response:
     if call.header("content-md5") is None and call.header("x-amz-checksum-crc32") is None:
         raise S3Error("InvalidRequest", "A Content-MD5 or x-amz-checksum-crc32 header is required.")
     keys, quiet = _parse(await call.read_document())
-    await run_in_threadpool(call.storage.delete_objects, call.bucket, keys)
-    return xml_response(
-        "DeleteResult", [] if quiet else [("Deleted", [("Key", key)]) for key in keys]
-    )
+    allowed: list[str] = []
+    refused: list[str] = []
+    for key in keys:
+        (allowed if call.is_allowed(arn(call.bucket, key)) else refused).append(key)
+    await run_in_threadpool(call.storage.delete_objects, call.bucket, allowed)
+
+    result: list[tuple[str, Content]] = []
+    if not quiet:
+        result += [("Deleted", [("Key", key)]) for key in allowed]
+    denied = S3Error("AccessDenied")
+    result += [
+        ("Error", [("Key", key), ("Code", denied.code), ("Message", denied.message)])
+        for key in refused
+    ]
+    return xml_response("DeleteResult", result)
 
 
 def _parse(document: bytes) -> tuple[list[str], bool]:
     keys = []
-    quiet = False
+    quiet: bool | None = None
     for element in parse(document, "Delete"):
         match element.name:
             case "Object":
                 keys.append(_parse_key(element))
             case "Quiet":
-                quiet = element.text == "true"
+                if quiet is not None or element.value not in _BOOLEANS:
+                    raise S3Error("MalformedXML")
+                quiet = _BOOLEANS[element.value]
             case _:
                 raise S3Error("MalformedXML")
     if not 1 <= len(keys) <= _MAX_KEYS:
         raise S3Error("MalformedXML")
-    return keys, quiet
+    return keys, bool(quiet)
 
 
 def _parse_key(element: Element) -> str:
-    key = ""
+    keys = []
     for child in element:
         if child.name != "Key":
             # Ignoring a VersionId, or a condition such as ETag, could delete the wrong thing.
             raise S3Error("NotImplemented", f"{child.name} is not implemented.")
-        key = child.text
-    if not key:
+        keys.append(child.value)
+    if len(keys) != 1 or not keys[0]:
         raise S3Error("MalformedXML")
-    return key
+    return keys[0]

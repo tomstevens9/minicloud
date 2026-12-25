@@ -8,7 +8,7 @@ https://docs.aws.amazon.com/AmazonS3/latest/userguide/UsingMetadata.html
 import re
 from collections.abc import Mapping
 
-from minicloud.storage.errors import InvalidBucketName, KeyTooLong, MetadataTooLarge
+from minicloud.storage.errors import InvalidBucketName, InvalidKey, KeyTooLong, MetadataTooLarge
 
 _MAX_KEY_BYTES = 1024
 _MAX_METADATA_BYTES = 2048
@@ -34,6 +34,16 @@ def check_bucket_name(name: str) -> None:
 def check_key(key: str) -> None:
     if len(key.encode()) > _MAX_KEY_BYTES:
         raise KeyTooLong
+    # Reading from left to right, ".." may never outnumber the ordinary segments before it. These
+    # keys would be harmless here, but S3 refuses them.
+    depth = 0
+    for segment in key.split("/"):
+        if segment == "..":
+            depth -= 1
+        elif segment not in ("", "."):
+            depth += 1
+        if depth < 0:
+            raise InvalidKey(key)
 
 
 def check_metadata(metadata: Mapping[str, str]) -> None:

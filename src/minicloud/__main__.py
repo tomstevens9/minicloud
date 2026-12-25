@@ -1,6 +1,5 @@
 """Starts the server: python -m minicloud --data-dir DIR --port PORT"""
 
-import logging
 import os
 import sys
 
@@ -8,6 +7,7 @@ import uvicorn
 
 from minicloud.gateway import Gateway
 from minicloud.identity import AccessKey, Identity
+from minicloud.logs import configure_logging
 from minicloud.settings import SettingsError, load_settings
 from minicloud.storage import DataDirectoryInUse, Storage
 
@@ -18,7 +18,7 @@ def main() -> None:
     except SettingsError as error:
         sys.exit(f"minicloud: {error}")
 
-    logging.basicConfig(level=logging.INFO, format="%(message)s", stream=sys.stdout)
+    configure_logging()
     # Everything the server creates is readable only by its own user.
     os.umask(0o077)
     try:

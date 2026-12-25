@@ -15,13 +15,16 @@ async def create_bucket(call: Call) -> Response:
     """https://docs.aws.amazon.com/AmazonS3/latest/API/API_CreateBucket.html"""
     document = await call.read_document()
     if document:
-        for setting in parse(document, "CreateBucketConfiguration"):
+        settings = list(parse(document, "CreateBucketConfiguration"))
+        for setting in settings:
             if setting.name != "LocationConstraint":
                 raise S3Error("NotImplemented", f"{setting.name} is not implemented.")
-            if setting.text != call.region:
+            if setting.value != call.region:
                 raise S3Error(
                     "InvalidLocationConstraint", f"The only region here is '{call.region}'."
                 )
+        if len(settings) > 1:
+            raise S3Error("MalformedXML")
     await run_in_threadpool(call.storage.create_bucket, call.bucket)
     return Response(headers={"Location": f"/{call.bucket}"})
 

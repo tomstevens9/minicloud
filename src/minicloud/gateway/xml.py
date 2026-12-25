@@ -53,7 +53,17 @@ class Element:
     children: list[Element] = field(default_factory=list)
 
     def __iter__(self) -> Iterator[Element]:
+        """The children of an element that should hold nothing else."""
+        if self.text.strip():
+            raise S3Error("MalformedXML")
         return iter(self.children)
+
+    @property
+    def value(self) -> str:
+        """The text of an element that should hold nothing else."""
+        if self.children:
+            raise S3Error("MalformedXML")
+        return self.text
 
 
 def parse(document: bytes, root_name: str) -> Element:

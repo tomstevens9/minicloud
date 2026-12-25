@@ -25,6 +25,10 @@ class ObjectNotFound(StorageError):
     pass
 
 
+class InvalidKey(StorageError):
+    pass
+
+
 class KeyTooLong(StorageError):
     pass
 
