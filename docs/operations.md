@@ -43,6 +43,35 @@ systemctl enable --now minicloud
 
 After a moment, `curl http://127.0.0.1:9001/health` prints `ok`. The server is at `http://127.0.0.1:9000`, and the admin's key and secret are in `/etc/minicloud/minicloud.env`. Create a user with fewer permissions for each program that uses it, as the [README](../README.md#users-and-permissions) shows.
 
+## Running functions
+
+This is optional. Without it, everything but invoking functions works. It needs systemd 254 or later, which `systemctl --version` shows.
+
+Install [Podman](https://podman.io/docs/installation), which runs each function in a container of its own. You need version 5 or later, which `podman --version` shows. Older ones, such as the one in Ubuntu 24.04, are untested. On Debian or Ubuntu:
+
+```bash
+apt-get update
+apt-get install -y --no-install-recommends podman uidmap passt
+```
+
+Give the `minicloud` user a range of user IDs that nothing else on the machine has. Containers run as those, not as `minicloud`. This adds a line to `/etc/subuid` and `/etc/subgid`, unless there is one already:
+
+```bash
+bash /opt/minicloud/deploy/add-user-ids.sh
+```
+
+Build the image that functions run in. This downloads Python and `boto3`, and takes about a minute:
+
+```bash
+runuser -u minicloud -- env HOME=/var/lib/minicloud-containers XDG_RUNTIME_DIR=/run/minicloud TMPDIR=/var/lib/minicloud-containers /opt/minicloud/.venv/bin/python -m minicloud build-runtime
+```
+
+The service must be running, because it owns those directories. It doesn't need a restart. The [README](../README.md#functions) shows how to deploy a function.
+
+To get security updates for Python later, run the last command again with `--update` at the end. This also removes the image that it replaces, or does so the next time if a function is still using it.
+
+Nothing limits how many functions run at once, so many together can use up the machine's memory. Read the other [limitations](../README.md#limitations) too before you rely on functions.
+
 ## Configuring
 
 The [README](../README.md#settings) lists all the settings. Change them in `/etc/minicloud/minicloud.env`:
@@ -50,13 +79,13 @@ The [README](../README.md#settings) lists all the settings. Change them in `/etc
 - Set those that start with `MINICLOUD_` directly, one on each line.
 - Put command line options in `MINICLOUD_OPTIONS`, such as `MINICLOUD_OPTIONS=--port 9100 --min-free-mib 5000`.
 
-Then run `systemctl restart minicloud`.
+Then run `systemctl restart minicloud`. Requests and functions that are running get about 5 seconds to finish.
 
 Neither port is safe to expose to the internet. Traffic isn't encrypted, and the health check answers anyone.
 
 ### Free disk space
 
-Uploads that would leave less than `--min-free-mib` free (1,024 MiB by default) get a 507 `InsufficientStorage` error. Reading, listing and deleting still work, and the health check still says `ok`. To make space, delete objects or [abort abandoned uploads](../README.md#cleaning-up-abandoned-uploads).
+Uploads of objects that would leave less than `--min-free-mib` free (1,024 MiB by default) get a 507 `InsufficientStorage` error. Reading, listing and deleting still work, and the health check still says `ok`. To make space, delete objects or [abort abandoned uploads](../README.md#cleaning-up-abandoned-uploads).
 
 ### Health check
 
@@ -69,8 +98,9 @@ A newer server upgrades the data when it starts, and older servers refuse it fro
 1. [Make a backup](#backing-up) with the version that is running now. Milestone 3 and earlier can't do this: run `systemctl stop minicloud`, and copy the whole of `/var/lib/minicloud` instead.
 2. Replace the files in `/opt/minicloud` with the new version. Keep `.venv`.
 3. Run the last command of the first step in [Installing](#installing), which starts with `UV_PYTHON_INSTALL_DIR`, from `/opt/minicloud`.
-4. Copy the service file again, and run `systemctl daemon-reload` and `systemctl restart minicloud`.
-5. Check that `curl http://127.0.0.1:9001/health` prints `ok`.
+4. If you [run functions](#running-functions), run the command there that builds the image. It does nothing if the image is still the right one.
+5. Copy the service file again, and run `systemctl daemon-reload` and `systemctl restart minicloud`.
+6. Check that `curl http://127.0.0.1:9001/health` prints `ok`.
 
 To go back, install the old version in the same way, and [restore](#restoring) the backup. Anything written since the backup is lost.
 
@@ -89,12 +119,13 @@ cd /
 runuser -u minicloud -- /opt/minicloud/.venv/bin/python -m minicloud backup --data-dir /var/lib/minicloud "/var/backups/minicloud/$(date +%Y-%m-%d-%H%M%S).tar"
 ```
 
-- **A backup contains secret keys**, as well as all the objects. Only its owner can read it. Keep it that way for any copies, and encrypt those that leave the machine.
+- **A backup contains secret keys**, as well as all the objects, and functions with their environment variables. Only its owner can read it. Keep it that way for any copies, and encrypt those that leave the machine.
 - **Copy backups to another machine.** One on the same disk doesn't help when the disk fails.
 - **Back up `/etc/minicloud/minicloud.env` too.** It has the admin's secret, which isn't in the data.
 - Every backup is complete, so it takes as much space as the objects do. Old ones are not removed for you.
 - A backup on the same disk as the data is refused if it would leave less than 1,024 MiB free, so that the server can keep working. If you change `--min-free-mib` for the server, add the same option to this command.
-- Objects deleted during a backup take up space until it finishes.
+- Objects and functions' code deleted during a backup take up space until it finishes.
+- The image that functions run in isn't included. On a new machine, follow [Running functions](#running-functions).
 - The file appears under its name only once it is complete. If the command is killed, it can leave a hidden directory next to it, which you can remove.
 
 **Don't copy `/var/lib/minicloud` while the server is running.** The database and the object files may not match, and nothing tells you so. A copy made while the server is stopped is safe if it has everything.
@@ -160,4 +191,6 @@ journalctl -u minicloud -o cat | grep '"exception"'
 | `InsufficientStorage` | [Free some disk space](#free-disk-space) |
 | `RequestTimeTooSkewed` | The clocks of the client and the server differ by more than 15 minutes |
 | The health check says `unavailable` | Look for the last line with an `exception`. Check that the disk isn't full or failing |
+| Invoking a function gives a `ServiceException` | The line has the reason as its `exception`. Follow [Running functions](#running-functions) if something is missing |
+| `Podman ignores the limits` | Copy the service file again. If you changed it, it needs `Delegate=yes` and `DelegateSubgroup=server` |
 | `could not remove a file` | Harmless. The server tries again when it next starts |

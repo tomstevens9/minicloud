@@ -55,10 +55,25 @@ def load_copy_settings(command: str, arguments: Sequence[str]) -> CopySettings:
     return CopySettings(options.data_dir, options.file, min_free)
 
 
+def load_build_settings(arguments: Sequence[str]) -> bool:
+    """Whether the build-runtime command should replace an image that exists already."""
+    parser = argparse.ArgumentParser(
+        prog="minicloud build-runtime",
+        description="Build the container image that functions run in, unless there is one. "
+        "Run this as the server's user. It needs Podman and the internet.",
+    )
+    parser.add_argument(
+        "--update", action="store_true", help="build it again, with the newest version of Python"
+    )
+    update: bool = parser.parse_args(arguments).update
+    return update
+
+
 def load_settings(arguments: Sequence[str], environment: Mapping[str, str]) -> Settings:
     parser = argparse.ArgumentParser(
         prog="minicloud",
-        description="Start the server. To copy its data, see `backup --help` and `restore --help`.",
+        description="Start the server. To copy its data, see `backup --help` and `restore --help`. "
+        "To prepare it for functions, see `build-runtime --help`.",
     )
     parser.add_argument("--data-dir", type=Path, required=True, help="where everything is stored")
     parser.add_argument("--host", default="127.0.0.1", help="address to listen on")

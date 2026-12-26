@@ -10,19 +10,20 @@ history. Keep this file short: replace what is out of date, don't add a diary.
 | 1. Object storage | Done, reviewed and merged into `main` |
 | 2. Multipart uploads | Done, reviewed and merged into `main` |
 | 3. Identity | Done, reviewed and merged into `main` |
-| 4. Deployment | Done on `milestone-4-deployment`, waiting for review and merge |
-| 5. Functions | **Next.** Not started |
-| 6. Events | Not started |
+| 4. Deployment | Done, reviewed and merged into `main` |
+| 5. Functions | Done on `milestone-5-functions`, waiting for review and merge |
+| 6. Events | **Next.** Not started |
 | 7. Schedules | Not started |
 | 8. Console and doc site | Not started |
 
 ## Next step
 
-1. Review `milestone-4-deployment` with the `review-branch` skill, and merge it.
-2. On a new branch, change the current milestone in `CLAUDE.md` to 5.
-3. Decide between Docker and rootless Podman. See "Decisions still open" in `SPEC.md`. The service
-   has `NoNewPrivileges`, which may stop rootless Podman from working inside it.
-4. Write the acceptance tests for milestone 5, and stop for a human to review them.
+1. Merge `milestone-5-functions`. It has been reviewed, and the 13 problems found are fixed. A human has
+   approved all its acceptance tests and the differences from AWS.
+2. Check on GitHub that its test machines let Podman limit containers. That has only been tried on
+   the development machine and in a Debian container.
+3. On a new branch, change the current milestone in `CLAUDE.md` to 6.
+4. Write the acceptance tests for milestone 6, and stop for a human to review them.
 
 ## Known gaps
 
@@ -38,11 +39,22 @@ history. Keep this file short: replace what is out of date, don't add a diary.
 - AWS says that keys such as `../up` are not valid, but not which error they get. We return
   `InvalidURI`, which has not been checked against real S3.
 - Some IAM error codes have not been checked against real AWS. See "Decisions made" in `SPEC.md`.
-- A role's policies are stored and checked, but nothing uses them until milestone 5.
+- Nothing limits how many functions run at once, so many invocations together could use up the
+  machine's memory. Decide on a limit before milestone 6, when uploads start functions.
+- Bodies of Lambda requests are held in memory before the signature is checked: up to 70 MB for each
+  connection, for anyone who knows the ID of an access key.
+- A function whose modules take more than 10 seconds to import always fails. AWS tries again with the
+  function's own timeout.
+- Podman 4, which Ubuntu 24.04 has, is untested.
+- The end of a function's log is lost if the supervisor itself is killed. The server then still
+  reports an error.
+- Functions have only been tried on Ubuntu 26.04 and Debian 13. SELinux, as on Fedora, may stop
+  containers from reading the code or using the API.
 
 ## Working on this machine
 
-- The tests in `test_installation.py` need Podman and the internet.
+- The tests in `test_installation.py` and `test_function*.py` need Podman, and the internet at least
+  once.
 - `uv` is in `~/.local/bin`, which may not be on the `PATH`. Without it, `make check` fails with a
   misleading "Formatting: run 'make fix'".
 - `/tmp` is a small RAM disk with a quota, so the 1 GB transfer test can fail with "Disk quota

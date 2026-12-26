@@ -12,7 +12,7 @@ from minicloud.gateway import buckets, bulk_delete, listing, multipart, objects
 from minicloud.gateway.call import Call, Operation, check_body_headers
 from minicloud.gateway.errors import S3Error
 
-_SIGNING_HEADERS = frozenset({"x-amz-date", "x-amz-content-sha256"})
+_SIGNING_HEADERS = frozenset({"x-amz-date", "x-amz-content-sha256", "x-amz-security-token"})
 
 # Standard headers that change what an operation does. The rest, such as User-Agent, are harmless.
 _UNSUPPORTED_HEADERS = frozenset(

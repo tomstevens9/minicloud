@@ -13,7 +13,8 @@ from starlette.requests import ClientDisconnect, Request
 from starlette.responses import Response
 from starlette.types import Message, Receive, Scope, Send
 
-from minicloud.gateway import iam
+from minicloud.functions import Functions, FunctionsError, FunctionsUnavailable
+from minicloud.gateway import iam, lambda_api
 from minicloud.gateway.call import Call, arn
 from minicloud.gateway.errors import RequestError, S3Error
 from minicloud.gateway.routing import check_headers, choose_operation, parse_query, parse_target
@@ -76,8 +77,11 @@ class _TrackedReceive:
 
 
 class Gateway:
-    def __init__(self, identity: Identity, storage: Storage, region: str) -> None:
+    def __init__(
+        self, identity: Identity, storage: Storage, functions: Functions, region: str
+    ) -> None:
         self._identity = identity
+        self._lambda = lambda_api.LambdaApi(identity, functions, region)
         self._storage = storage
         self._region = region
 
@@ -94,7 +98,9 @@ class Gateway:
         }
         try:
             response = await self._respond(request, entry)
-            response.headers["x-amz-request-id"] = str(entry["request_id"])
+            # Each service has its own name for this. boto3 understands both.
+            for name in ("x-amz-request-id", "x-amzn-requestid"):
+                response.headers[name] = str(entry["request_id"])
             entry["status"] = response.status_code
             if not body.finished:
                 await _finish_body(request, response)
@@ -125,14 +131,24 @@ class Gateway:
                 raise iam.unidentified_error(signed) from None
             if service == "iam":
                 return await iam.respond(request, signed, self._identity, self._region, request_id)
+            if service == "lambda":
+                return await self._lambda.respond(request, signed, request_id)
             return await self._respond_as_s3(request, signed, service)
-        except (RequestError, StorageError, IdentityError) as error:
+        except FunctionsUnavailable as error:
+            # The client can't do anything about this, so the reason is for the log.
+            entry["exception"] = str(error)
+            refusal = error
+        except (RequestError, StorageError, IdentityError, FunctionsError) as error:
             refusal = error
         except ClientDisconnect:
             raise
         except Exception as error:
             entry["exception"] = traceback.format_exc()
             refusal = error
+        if service == "lambda":
+            described = lambda_api.describe_error(refusal)
+            entry["error"] = described.code
+            return lambda_api.error_response(described)
         if service == "iam":
             described = iam.describe_error(refusal)
             body = iam.render_error(described, request_id)

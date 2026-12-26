@@ -4,9 +4,9 @@ from collections.abc import Iterator
 from contextlib import closing, contextmanager
 from pathlib import Path
 
+from minicloud.backup_lock import BackupLock
 from minicloud.database import Database, copy_database
 from minicloud.storage import schema
-from minicloud.storage.backup_lock import BackupLock
 
 DATABASE = "metadata.sqlite3"
 OBJECTS = "objects"

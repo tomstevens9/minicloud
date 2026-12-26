@@ -157,6 +157,16 @@ An unsupported operation or setting returns an error. It never silently succeeds
 - A role can be trusted only by `lambda.amazonaws.com`, because nothing else can use one. Any other trust policy is refused as malformed.
 - Valid policies that use `Condition`, `NotAction`, `NotResource` or a policy variable, such as `${aws:username}`, are refused as malformed.
 - A wildcard in a policy's ARN never matches past a colon, except in the last part of the ARN. AWS says that one at the end of any part can. That would let a key in one bucket be named so that it matches a policy meant for another.
+- Functions run only on `python3.14`, and their code must be in the request rather than in S3. GetFunction doesn't return a link to download it.
+- Functions have no descriptions, tags, layers, versions, aliases or revision IDs. Asking for any of these, or for UpdateFunctionConfiguration or an asynchronous or dry-run invocation, returns `NotImplemented`, which is not a Lambda error in AWS.
+- A function gets at most one CPU, whatever its memory. AWS gives more CPU to functions with more memory.
+- A function may have 256 processes and threads. AWS allows 1,024.
+- Files in `/tmp` count towards a function's memory.
+- A function's credentials stop working when the invocation ends. In AWS they last for hours.
+- The environment variables `LAMBDA_RUNTIME_DIR` and `PYTHONPATH`, and those for X-Ray, are not set.
+- A function's log has no `START`, `END` and `REPORT` lines, and only its last 4 KB is returned. Nothing keeps the rest yet.
+- A function whose modules take more than 10 seconds to import fails. AWS tries again, with the function's own timeout.
+- A zip file may have 50,000 entries, which may only be files and directories, not symbolic links. They must be stored or compressed with deflate, as nearly all zip files are, because Python can't safely limit the memory that other methods use.
 - IAM requests must be a POST with the parameters in the body. AWS also accepts them in the URL.
 
 ## Facts to build on
@@ -187,12 +197,19 @@ Signature Version 4 needs the original secret key, so access keys can't be store
 - **Nearly full disk: 507 `InsufficientStorage`.** S3 has no such limit, and its list of errors has nothing for it. The closest are `ServiceUnavailable` and `SlowDown`, but both are 503, which `boto3` retries, sending the whole upload again each time. It doesn't retry 507.
 - **A backup is one tar file, with a list of SHA-256 checksums at the end.** One that was cut short or changed is recognised, and restoring it is refused. It appears under its name only when it is complete.
 - **The server doesn't remove object files during a backup.** The backup command is a separate process, and holds a lock on the data directory. Files that would have been removed wait until it is released. A server from milestone 3 would ignore the lock, so milestone 4 raises the schema version.
+- **Containers: rootless Podman.** Access to the Docker socket is equivalent to root on the host, so someone who took over the server would have the whole machine. Rootless Docker avoids that, but its documentation says that it can't run as a system service. Podman has no daemon, and runs as the server's own user. It has three costs:
+  - The systemd unit can't have `NoNewPrivileges` or an empty `CapabilityBoundingSet`. Podman needs `newuidmap`, which is a setuid program.
+  - In a system service, Podman silently ignores the limits on memory and processes unless the unit has `Delegate=yes` and `DelegateSubgroup=`. The server must check that limits work, and refuse to run functions if they don't.
+  - Functions need more installation steps than the rest of the server, so they are optional. Without Podman, everything else still works.
+- **A supervisor in each container.** It is the container's first process, and starts the handler in another. It stops the handler after the timeout, keeps the end of its log, and relays API requests from a local port, because `boto3` can't use a Unix socket. It also checks that the limits apply before the handler starts. The server passes its source to the container, so the image holds only Python and `boto3`, and rarely needs rebuilding.
+- **Secrets reach a container as input.** Any user of the machine can read a program's arguments, and Podman stores a container's environment variables on the disk.
+- **Lambda error codes and types:** AWS's documentation doesn't say what a wrong signature, a damaged zip file, a reserved environment variable or an unusable handler gives. We return `InvalidSignatureException`, `InvalidParameterValueException` for the next two, and the types `Runtime.ImportModuleError`, `Runtime.HandlerNotFound` and `Runtime.MarshalError`. Running out of memory is a `Runtime.ExitError` with `signal: killed`. None of these has been checked against real AWS.
+- **Containers have no network.** They reach the API port through a Unix socket, which is the only thing from the host that is mounted besides the function's code. Podman's own networks reach the internet, or need a recent version to block it.
 
 ## Decisions still open
 
 Record each one here, with the reason, when it's made.
 
-- Docker or rootless Podman (before milestone 5). Access to the Docker socket is equivalent to root on the host.
 - Which AWS API to follow for schedules: EventBridge rules or EventBridge Scheduler (before milestone 7).
 - How to render HTML and test in a browser (before milestone 8). A template library would be a new runtime dependency.
 - Which tool builds the doc site (before milestone 8). It should be needed only for building, not at runtime.

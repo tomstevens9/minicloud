@@ -8,10 +8,19 @@ the implementation has to provide:
 The admin key comes from MINICLOUD_ADMIN_ACCESS_KEY_ID and MINICLOUD_ADMIN_SECRET_ACCESS_KEY.
 Environment variables keep the secret out of the process list. MINICLOUD_REGION optionally
 replaces the default region.
+
+Functions also need Podman, and an image that this command builds once for each user of the machine:
+
+    python -m minicloud build-runtime
+
+Every container that runs a function has the label `minicloud.function`, set to the function's
+name. The tests use it to check that none are left behind.
 """
 
 from __future__ import annotations
 
+import base64
+import io
 import json
 import os
 import shutil
@@ -21,15 +30,20 @@ import subprocess
 import sys
 import time
 import uuid
+import zipfile
 from collections.abc import Iterator, Mapping, Sequence
+from concurrent.futures import Future, ThreadPoolExecutor
 from contextlib import AbstractContextManager, contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 from types import MappingProxyType
+from typing import Any
 
 import boto3
 import pytest
+from botocore.exceptions import ClientError
 from mypy_boto3_iam import IAMClient
+from mypy_boto3_lambda import LambdaClient
 from mypy_boto3_s3 import S3Client
 
 HOST = "127.0.0.1"
@@ -37,6 +51,44 @@ HOST = "127.0.0.1"
 REGION = "home-1"
 ADMIN_ACCESS_KEY_ID = "AKIAMINICLOUDADMIN00"
 ADMIN_SECRET_ACCESS_KEY = "minicloud-acceptance-test-secret-key"
+
+TRUST_POLICY = {
+    "Version": "2012-10-17",
+    "Statement": [
+        {
+            "Effect": "Allow",
+            "Principal": {"Service": "lambda.amazonaws.com"},
+            "Action": "sts:AssumeRole",
+        }
+    ],
+}
+
+# A function calls wait() to tell the test that it has started, and to wait for its permission to
+# continue. They talk through objects in a bucket, because a function can reach nothing else.
+WAITING_MODULE = """
+import json, time
+import boto3
+from botocore.exceptions import ClientError
+
+def wait(event, message=None):
+    s3 = boto3.client("s3")
+    bucket, id = event["bucket"], event["id"]
+    s3.put_object(Bucket=bucket, Key=f"{id}/started", Body=json.dumps(message))
+    for _ in range(300):
+        try:
+            s3.get_object(Bucket=bucket, Key=f"{id}/continue")
+            return
+        except ClientError:
+            time.sleep(0.1)
+    raise TimeoutError("the test did not let the function continue")
+"""
+WAITING = """
+import waiting
+
+def handler(event, context):
+    waiting.wait(event)
+    return "finished"
+"""
 
 START_TIMEOUT_SECONDS = 15
 STOP_TIMEOUT_SECONDS = 10
@@ -84,6 +136,67 @@ class Server:
             aws_secret_access_key=secret_access_key,
         )
 
+    def functions(
+        self,
+        *,
+        region: str = REGION,
+        access_key_id: str = ADMIN_ACCESS_KEY_ID,
+        secret_access_key: str = ADMIN_SECRET_ACCESS_KEY,
+    ) -> LambdaClient:
+        """The same as client(), but for Lambda."""
+        return boto3.client(
+            "lambda",
+            endpoint_url=self.endpoint_url,
+            region_name=region,
+            aws_access_key_id=access_key_id,
+            aws_secret_access_key=secret_access_key,
+        )
+
+    def create_role(self, *statements: Mapping[str, object]) -> str:
+        """The name of a new role for functions, which allows only what the statements do."""
+        name = f"role-{uuid.uuid4().hex}"
+        self.iam().create_role(RoleName=name, AssumeRolePolicyDocument=json.dumps(TRUST_POLICY))
+        if statements:
+            document = {"Version": "2012-10-17", "Statement": statements}
+            self.iam().put_role_policy(
+                RoleName=name, PolicyName="policy", PolicyDocument=json.dumps(document)
+            )
+        return name
+
+    def deploy(
+        self,
+        source: str,
+        *statements: Mapping[str, object],
+        files: Mapping[str, str] = MappingProxyType({}),
+        role: str | None = None,
+        **settings: Any,
+    ) -> Function:
+        """A new function whose handler is `handler` in `source`, with a role of its own
+        unless `role` names another.
+
+        `files` go in the zip file too, and `settings` are more parameters for CreateFunction.
+        """
+        name = f"function-{uuid.uuid4().hex}"
+        role = role or self.create_role(*statements)
+        self.functions().create_function(
+            FunctionName=name,
+            Runtime="python3.14",
+            Role=role_arn(role),
+            Code={"ZipFile": zip_files({"main.py": source, **files})},
+            **{"Handler": "main.handler", **settings},
+        )
+        return Function(self, name, role)
+
+    def deploy_waiting(self, bucket: str, source: str = WAITING, **settings: Any) -> Function:
+        """A function for Function.start(), which waits in the middle of an invocation."""
+        access = {
+            "Effect": "Allow",
+            "Action": ["s3:GetObject", "s3:PutObject"],
+            "Resource": f"arn:aws:s3:::{bucket}/*",
+        }
+        settings = {"Timeout": 40, **settings}
+        return self.deploy(source, access, files={"waiting.py": WAITING_MODULE}, **settings)
+
     def create_user(self, name: str | None = None) -> User:
         """A new user with one access key and no permissions."""
         admin = self.iam()
@@ -116,12 +229,104 @@ class User:
             access_key_id=self.access_key_id, secret_access_key=self.secret_access_key
         )
 
+    def functions(self) -> LambdaClient:
+        return self.server.functions(
+            access_key_id=self.access_key_id, secret_access_key=self.secret_access_key
+        )
+
     def set_policy(self, *statements: Mapping[str, object], name: str = "policy") -> None:
         """Create or replace one of the user's inline policies."""
         document = {"Version": "2012-10-17", "Statement": statements}
         self.server.iam().put_user_policy(
             UserName=self.name, PolicyName=name, PolicyDocument=json.dumps(document)
         )
+
+
+@dataclass(frozen=True)
+class Outcome:
+    """What an invocation returned."""
+
+    payload: Any
+    failed: bool
+    log: str
+    """The last 4 KB of what the function wrote."""
+    request_id: str
+
+
+@dataclass(frozen=True)
+class Function:
+    server: Server
+    name: str
+    role: str
+
+    def invoke(self, event: object = None) -> Outcome:
+        response = self.server.functions().invoke(
+            FunctionName=self.name, Payload=json.dumps(event), LogType="Tail"
+        )
+        assert response["StatusCode"] == 200
+        return Outcome(
+            json.loads(response["Payload"].read()),
+            "FunctionError" in response,
+            base64.b64decode(response["LogResult"]).decode(),
+            response["ResponseMetadata"]["RequestId"],
+        )
+
+    def update(self, source: str, files: Mapping[str, str] = MappingProxyType({})) -> None:
+        """Replace the function's code."""
+        self.server.functions().update_function_code(
+            FunctionName=self.name, ZipFile=zip_files({"main.py": source, **files})
+        )
+
+    def result(self, event: object = None) -> Any:
+        """What the handler returned. It must not fail."""
+        outcome = self.invoke(event)
+        assert not outcome.failed, f"{outcome.payload}\n{outcome.log}"
+        return outcome.payload
+
+    def error(self, event: object = None) -> Any:
+        """The error that the invocation ended with. It must fail."""
+        outcome = self.invoke(event)
+        assert outcome.failed, outcome.payload
+        return outcome.payload
+
+    @contextmanager
+    def start(self, bucket: str) -> Iterator[Invocation]:
+        """Invoke a function from deploy_waiting(), and continue once it is waiting."""
+        event = {"bucket": bucket, "id": uuid.uuid4().hex}
+        with ThreadPoolExecutor(1) as executor:
+            future = executor.submit(self.invoke, event)
+            yield Invocation(self, event, future, _wait_for_object(self.server, event, future))
+
+    def containers(self) -> list[str]:
+        """The IDs of this function's containers, including stopped ones."""
+        listing = run_podman(
+            "ps", "--all", "--quiet", "--filter", f"label=minicloud.function={self.name}"
+        )
+        return listing.split()
+
+    def assert_no_containers(self, within_seconds: float = 5) -> None:
+        """Removing a container may take a moment longer than answering the request."""
+        deadline = time.monotonic() + within_seconds
+        while self.containers():
+            assert time.monotonic() < deadline, "a container was left behind"
+            time.sleep(0.1)
+
+
+@dataclass(frozen=True)
+class Invocation:
+    """An invocation of a function that is waiting until the test lets it continue."""
+
+    function: Function
+    event: Mapping[str, str]
+    future: Future[Outcome]
+    message: Any
+    """What the function passed to wait()."""
+
+    def finish(self) -> Outcome:
+        """Let the function continue, and return what it returned."""
+        s3 = self.function.server.client()
+        s3.put_object(Bucket=self.event["bucket"], Key=f"{self.event['id']}/continue", Body=b"")
+        return self.future.result()
 
 
 @dataclass(frozen=True)
@@ -141,6 +346,41 @@ class Installation:
         settings = {} if region is None else {"MINICLOUD_REGION": region}
         arguments = [] if min_free_mib is None else ["--min-free-mib", str(min_free_mib)]
         return _run_server(self.data_dir, self.log_path, settings, arguments)
+
+
+def role_arn(name: str) -> str:
+    return f"arn:aws:iam::000000000000:role/{name}"
+
+
+def zip_files(files: Mapping[str, str | bytes]) -> bytes:
+    buffer = io.BytesIO()
+    with zipfile.ZipFile(buffer, "w") as archive:
+        for name, contents in files.items():
+            archive.writestr(name, contents)
+    return buffer.getvalue()
+
+
+def run_podman(*arguments: str) -> str:
+    program = shutil.which("podman")
+    assert program, "these tests need Podman: https://podman.io/docs/installation"
+    result = subprocess.run([program, *arguments], capture_output=True, text=True)
+    assert result.returncode == 0, result.stdout + result.stderr
+    return result.stdout
+
+
+def _wait_for_object(server: Server, event: Mapping[str, str], future: Future[Outcome]) -> Any:
+    """Wait until the function has started, and return its message."""
+    s3 = server.client()
+    deadline = time.monotonic() + START_TIMEOUT_SECONDS
+    while time.monotonic() < deadline:
+        if future.done():
+            pytest.fail(f"the function ended before it could wait: {future.result()}")
+        try:
+            got = s3.get_object(Bucket=event["bucket"], Key=f"{event['id']}/started")
+            return json.loads(got["Body"].read())
+        except ClientError:
+            time.sleep(0.05)
+    pytest.fail("the function did not start")
 
 
 def _free_ports() -> tuple[int, int]:
@@ -246,6 +486,20 @@ def s3(server: Server) -> S3Client:
 def iam(server: Server) -> IAMClient:
     """A boto3 client for IAM, signed in as the admin."""
     return server.iam()
+
+
+@pytest.fixture(scope="session")
+def functions(server: Server, function_runtime: None) -> LambdaClient:
+    """A boto3 client for Lambda, signed in as the admin."""
+    return server.functions()
+
+
+@pytest.fixture(scope="session")
+def function_runtime() -> None:
+    """The image that functions run in. Building it the first time needs the internet."""
+    command = [sys.executable, "-m", "minicloud", "build-runtime"]
+    result = subprocess.run(command, capture_output=True, text=True)
+    assert result.returncode == 0, result.stderr
 
 
 @pytest.fixture

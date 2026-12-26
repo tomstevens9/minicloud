@@ -60,9 +60,12 @@ _SIGNATURE_ERRORS = {
     "AccessDenied": "AccessDenied",
     "AuthorizationHeaderMalformed": "SignatureDoesNotMatch",
     "InvalidAccessKeyId": "InvalidClientTokenId",
+    "InvalidToken": "InvalidClientTokenId",
     "RequestTimeTooSkewed": "SignatureDoesNotMatch",
     "SignatureDoesNotMatch": "SignatureDoesNotMatch",
 }
+
+_SIGNING_HEADERS = ("x-amz-date", "x-amz-content-sha256", "x-amz-security-token")
 
 type Result = list[tuple[str, Content]]
 
@@ -251,7 +254,7 @@ async def respond(
     if request.method != "POST" or signed.raw_path != b"/" or signed.query_string:
         raise IAMError("NotImplemented", "Requests must be a POST to / with a form as the body.")
     for name in request.headers:
-        if name.startswith("x-amz-") and name not in ("x-amz-date", "x-amz-content-sha256"):
+        if name.startswith("x-amz-") and name not in _SIGNING_HEADERS:
             raise IAMError("NotImplemented", f"The header {name!a} is not implemented.")
     parameters = _parse_form(body)
     action = parameters.pop("Action", None)
