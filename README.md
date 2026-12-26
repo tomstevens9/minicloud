@@ -176,6 +176,21 @@ It prints `1`.
 - Someone who may create functions also needs `iam:PassRole` for the function's role. Someone who may update a function's code can do whatever its role allows.
 - Environment variables are stored unencrypted, like access keys, and anyone who may use `lambda:GetFunction` can read them.
 
+### Limitations
+
+Know these before you rely on functions. "Differences from AWS" in [SPEC.md](SPEC.md) has the full list of where they differ from Lambda.
+
+- **No limit on how many run at once.** Each may use its whole `MemorySize`, so many invocations together can use up the machine's memory. Give `lambda:InvokeFunction` only to those you trust with that.
+- **Slow imports always fail.** A function's modules must be imported within 10 seconds, and a longer `Timeout` doesn't help. AWS would try again.
+- **At most one CPU, and 256 processes and threads,** whatever the function's memory.
+- **Logs aren't kept.** Only the last 4 KB can be had, with the response.
+- **Only `python3.14`, with the code in the request.** There are no layers, versions or asynchronous invocations. To change a setting, delete the function and create it again.
+- **Zip files** can't contain symbolic links, and must be stored or compressed with deflate, as nearly all are.
+- **Stopping the server** gives running functions about 5 seconds to finish. After that they are stopped, and nothing runs them again.
+- **Uploads use memory before they are checked.** Someone who knows the ID of an access key, even without its secret, can make the server hold about 70 MB for each connection. This is one more reason not to expose the port to the internet.
+- **Tried on few systems:** Ubuntu 26.04 with Podman 5.7, and Debian 13 with Podman 5.4. Podman 4, which Ubuntu 24.04 has, and SELinux, which Fedora uses, are untested.
+- **Not compared with a real AWS account.** Some error codes are a best guess, because AWS's documentation doesn't give them.
+
 ## Settings
 
 | Setting | Default | Meaning |

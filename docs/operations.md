@@ -47,7 +47,7 @@ After a moment, `curl http://127.0.0.1:9001/health` prints `ok`. The server is a
 
 This is optional. Without it, everything but invoking functions works. It needs systemd 254 or later, which `systemctl --version` shows.
 
-Install [Podman](https://podman.io/docs/installation), which runs each function in a container of its own. On Debian or Ubuntu:
+Install [Podman](https://podman.io/docs/installation), which runs each function in a container of its own. You need version 5 or later, which `podman --version` shows. Older ones, such as the one in Ubuntu 24.04, are untested. On Debian or Ubuntu:
 
 ```bash
 apt-get update
@@ -70,6 +70,8 @@ The service must be running, because it owns those directories. It doesn't need 
 
 To get security updates for Python later, run the last command again with `--update` at the end. This also removes the image that it replaces, or does so the next time if a function is still using it.
 
+Nothing limits how many functions run at once, so many together can use up the machine's memory. Read the other [limitations](../README.md#limitations) too before you rely on functions.
+
 ## Configuring
 
 The [README](../README.md#settings) lists all the settings. Change them in `/etc/minicloud/minicloud.env`:
@@ -77,7 +79,7 @@ The [README](../README.md#settings) lists all the settings. Change them in `/etc
 - Set those that start with `MINICLOUD_` directly, one on each line.
 - Put command line options in `MINICLOUD_OPTIONS`, such as `MINICLOUD_OPTIONS=--port 9100 --min-free-mib 5000`.
 
-Then run `systemctl restart minicloud`.
+Then run `systemctl restart minicloud`. Requests and functions that are running get about 5 seconds to finish.
 
 Neither port is safe to expose to the internet. Traffic isn't encrypted, and the health check answers anyone.
 
