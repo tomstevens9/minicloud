@@ -11,7 +11,7 @@ dependencies = [
 [dependency-groups]
 dev = [
     "boto3",
-    "boto3-stubs[iam,lambda,s3]",
+    "boto3-stubs[iam,lambda,s3,scheduler]",
     "mypy",
     "pytest",
     "pytest-timeout",

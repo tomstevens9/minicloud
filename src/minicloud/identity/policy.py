@@ -13,6 +13,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from minicloud.identity.errors import MalformedPolicy
+from minicloud.identity.models import Service
 
 # Policy variables, such as ${aws:username}, exist only in the current version. In the older one,
 # which is also the default, they are ordinary text.
@@ -21,8 +22,6 @@ _VERSIONS = ("2008-10-17", _CURRENT_VERSION)
 
 _ACTION = re.compile(r"[A-Za-z0-9-]+:[^\s:]+")
 _ARN_FIELDS = 6
-
-_FUNCTIONS = "lambda.amazonaws.com"
 
 
 @dataclass(frozen=True)
@@ -61,9 +60,10 @@ def parse_policy(document: str) -> tuple[Statement, ...]:
     )
 
 
-def check_trust_policy(document: str) -> None:
-    """Check a policy that says what may use a role. The only possibility is a function."""
+def parse_trust_policy(document: str) -> frozenset[Service]:
+    """Read a policy that says what may use a role."""
     _, statements = _parse_document(document)
+    trusted: set[Service] = set()
     for statement in statements:
         _check_elements(statement, {"Effect", "Principal", "Action"})
         if statement["Effect"] != "Allow":
@@ -71,10 +71,15 @@ def check_trust_policy(document: str) -> None:
         principal = statement["Principal"]
         if not isinstance(principal, dict) or principal.keys() != {"Service"}:
             raise MalformedPolicy("The only Principal supported is a Service.")
-        if set(_strings(principal, "Service")) != {_FUNCTIONS}:
-            raise MalformedPolicy(f"The only Service supported is {_FUNCTIONS}.")
+        try:
+            trusted.update(Service(name) for name in _strings(principal, "Service"))
+        except ValueError:
+            raise MalformedPolicy(
+                f"The only Services supported are {' and '.join(Service)}."
+            ) from None
         if {action.lower() for action in _strings(statement, "Action")} != {"sts:assumerole"}:
             raise MalformedPolicy("The Action of a trust policy must be sts:AssumeRole.")
+    return frozenset(trusted)
 
 
 def _parse_document(document: str) -> tuple[str, list[dict[str, Any]]]:

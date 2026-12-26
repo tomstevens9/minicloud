@@ -154,8 +154,10 @@ def _signature(
     scope = f"{authorization.date}/{authorization.region}/{authorization.service}/aws4_request"
     path = quote(unquote_to_bytes(request.raw_path), safe="/")
     if authorization.service != "s3":
-        # Only S3's paths are encoded once. This shows for a function's ARN, which has colons.
-        path = quote(path, safe="/")
+        # Only S3's paths are encoded once. This shows for a function's ARN, which has colons. An
+        # encoded slash is part of a name, so it has to stay different from one between names.
+        parts = [quote(_encode(part)) for part in request.raw_path.split(b"/")]
+        path = "/".join(parts)
     canonical_request = _canonical_request(request, path, authorization.signed_headers, body_sha256)
     string_to_sign = "\n".join(
         [_ALGORITHM, timestamp, scope, hashlib.sha256(canonical_request).hexdigest()]

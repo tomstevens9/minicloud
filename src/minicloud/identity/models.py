@@ -14,6 +14,13 @@ class Kind(StrEnum):
     ROLE = "role"
 
 
+class Service(StrEnum):
+    """What can use a role, if the role's trust policy lets it."""
+
+    LAMBDA = "lambda.amazonaws.com"
+    SCHEDULER = "scheduler.amazonaws.com"
+
+
 @dataclass(frozen=True)
 class Entity:
     """A user or a role."""

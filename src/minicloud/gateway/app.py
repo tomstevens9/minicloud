@@ -13,10 +13,12 @@ from starlette.requests import ClientDisconnect, Request
 from starlette.responses import Response
 from starlette.types import Message, Receive, Scope, Send
 
+from minicloud.events import ScheduleError, Schedules
 from minicloud.functions import Functions, FunctionsError, FunctionsUnavailable
-from minicloud.gateway import iam, lambda_api
+from minicloud.gateway import iam, lambda_api, scheduler_api
 from minicloud.gateway.call import Call, arn
 from minicloud.gateway.errors import RequestError, S3Error
+from minicloud.gateway.json_api import json_error
 from minicloud.gateway.routing import check_headers, choose_operation, parse_query, parse_target
 from minicloud.gateway.signature import SignedRequest, authenticate, signed_service
 from minicloud.gateway.xml import render
@@ -79,10 +81,16 @@ class _TrackedReceive:
 
 class Gateway:
     def __init__(
-        self, identity: Identity, storage: Storage, functions: Functions, region: str
+        self,
+        identity: Identity,
+        storage: Storage,
+        functions: Functions,
+        schedules: Schedules,
+        region: str,
     ) -> None:
         self._identity = identity
         self._lambda = lambda_api.LambdaApi(identity, functions, region)
+        self._scheduler = scheduler_api.SchedulerApi(identity, schedules, region)
         self._storage = storage
         self._functions = functions
         self._region = region
@@ -135,12 +143,14 @@ class Gateway:
                 return await iam.respond(request, signed, self._identity, self._region, request_id)
             if service == "lambda":
                 return await self._lambda.respond(request, signed, request_id)
+            if service == "scheduler":
+                return await self._scheduler.respond(request, signed)
             return await self._respond_as_s3(request, signed, service, request_id)
         except FunctionsUnavailable as error:
             # The client can't do anything about this, so the reason is for the log.
             entry["exception"] = str(error)
             refusal = error
-        except (RequestError, StorageError, IdentityError, FunctionsError) as error:
+        except (RequestError, StorageError, IdentityError, FunctionsError, ScheduleError) as error:
             refusal = error
         except ClientDisconnect:
             raise
@@ -151,6 +161,10 @@ class Gateway:
             described = lambda_api.describe_error(refusal)
             entry["error"] = described.code
             return lambda_api.error_response(described)
+        if service == "scheduler":
+            described = scheduler_api.describe_error(refusal)
+            entry["error"] = described.code
+            return json_error(described)
         if service == "iam":
             described = iam.describe_error(refusal)
             body = iam.render_error(described, request_id)

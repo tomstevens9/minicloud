@@ -1,8 +1,9 @@
-"""The errors that S3, IAM and Lambda report.
+"""The errors that S3, IAM, Lambda and Scheduler report.
 
 https://docs.aws.amazon.com/AmazonS3/latest/API/API_Error.html
 https://docs.aws.amazon.com/IAM/latest/APIReference/CommonErrors.html
 https://docs.aws.amazon.com/lambda/latest/api/CommonErrors.html
+https://docs.aws.amazon.com/scheduler/latest/APIReference/CommonErrors.html
 """
 
 from collections.abc import Mapping
@@ -121,6 +122,20 @@ _LAMBDA_ERRORS = {
     "UnrecognizedClientException": 403,
 }
 
+_SCHEDULER_ERRORS = {
+    "AccessDeniedException": 403,
+    "ConflictException": 409,
+    "InternalServerException": 500,
+    # Not in AWS's list. It is what Lambda says.
+    "InvalidSignatureException": 403,
+    # Not one of AWS's. It is what S3 calls the same thing.
+    "NotImplemented": 501,
+    "RequestEntityTooLargeException": 413,
+    "ResourceNotFoundException": 404,
+    "UnrecognizedClientException": 403,
+    "ValidationException": 400,
+}
+
 
 class RequestError(Exception):
     """A refusal that is reported to the client."""
@@ -151,3 +166,8 @@ class IAMError(RequestError):
 class LambdaError(RequestError):
     def __init__(self, code: str, message: str) -> None:
         super().__init__(code, _LAMBDA_ERRORS[code], message)
+
+
+class SchedulerError(RequestError):
+    def __init__(self, code: str, message: str) -> None:
+        super().__init__(code, _SCHEDULER_ERRORS[code], message)

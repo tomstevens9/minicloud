@@ -15,6 +15,7 @@ from collections.abc import Awaitable, Callable, Iterator, Mapping
 from contextlib import AbstractContextManager, closing, contextmanager
 from pathlib import Path
 from typing import Any
+from urllib.parse import quote_plus
 
 import pytest
 
@@ -73,7 +74,12 @@ class Setup:
 
     def events(self, retry_delay: float = 0.01) -> Events:
         return Events(
-            self.directory / "events", self.storage, self.functions, "home-1", retry_delay
+            self.directory / "events",
+            self.identity,
+            self.storage,
+            self.functions,
+            "home-1",
+            retry_delay,
         )
 
     def queued(self) -> list[QueuedEvent]:
@@ -451,3 +457,12 @@ def test_backup_has_exactly_the_events_of_the_objects_in_it(
         queued, _ = queue.due(10)
     waiting += [json.loads(event.payload)["Records"][0]["s3"]["object"]["key"] for event in queued]
     assert set(waiting) == {"early"}
+
+
+def test_only_schedules_have_keywords(setup: Setup) -> None:
+    """The name of an object may look like one."""
+    key = "<aws.scheduler.attempt-number>"
+    setup.functions.finish = lambda: asyncio.sleep(0, FAILURE)
+    setup.put(key)
+    setup.run(lambda: bool(failed_events(setup.directory / "events")))
+    assert setup.functions.keys == [quote_plus(key)] * 3

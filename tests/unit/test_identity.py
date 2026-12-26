@@ -17,6 +17,7 @@ from minicloud.identity import (
     Kind,
     LimitExceeded,
     MalformedPolicy,
+    Service,
 )
 
 ADMIN = AccessKey("admin", "secret")
@@ -179,3 +180,21 @@ def test_principal_ids(identity: Identity) -> None:
     assert identity.principal_id(identity.start_session("role")) == role.id
     identity.delete_access_key("alice", key.id)
     assert identity.principal_id(key) == ""
+
+
+def test_role_can_be_used_only_by_the_services_it_trusts(identity: Identity) -> None:
+    trust = {
+        "Effect": "Allow",
+        "Principal": {"Service": "scheduler.amazonaws.com"},
+        "Action": "sts:AssumeRole",
+    }
+    identity.create_role("role", json.dumps({"Statement": trust}))
+    arn = "arn:aws:s3:::bucket/key"
+    identity.put_policy(Kind.ROLE, "role", "policy", policy(arn))
+
+    assert identity.role_allows("role", Service.SCHEDULER, "s3:GetObject", arn)
+    assert not identity.role_allows("role", Service.SCHEDULER, "s3:GetObject", f"{arn}2")
+    assert not identity.role_allows("role", Service.LAMBDA, "s3:GetObject", arn)
+    assert not identity.role_allows("missing", Service.SCHEDULER, "s3:GetObject", arn)
+    with pytest.raises(EntityNotFound):
+        identity.start_session("role")

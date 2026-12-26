@@ -131,6 +131,7 @@ def _print_failed_events(arguments: Sequence[str]) -> None:
                 {
                     "id": event.id,
                     "function": event.function,
+                    "schedule": event.schedule,
                     "attempts": event.attempts,
                     "queued_at": event.queued_at.isoformat(timespec="milliseconds"),
                     "failed_at": event.failed_at.isoformat(timespec="milliseconds"),
@@ -171,7 +172,12 @@ def _start(arguments: Sequence[str]) -> None:
                 settings.max_functions,
             )
             queue = Events(
-                settings.data_dir / "events", objects, code, settings.region, settings.retry_delay
+                settings.data_dir / "events",
+                users,
+                objects,
+                code,
+                settings.region,
+                settings.retry_delay,
             )
         except DataDirectoryInUse:
             sys.exit(f"minicloud: another server is already using {settings.data_dir}")
@@ -184,7 +190,7 @@ def _start(arguments: Sequence[str]) -> None:
             _listen_for_functions(runtime_dir / "api"),
         ]
         management_socket = _listen(settings.host, settings.management_port)
-        gateway = Gateway(users, objects, code, settings.region)
+        gateway = Gateway(users, objects, code, queue.schedules, settings.region)
         management = Management([objects.check, users.check, code.check, queue.check])
         asyncio.run(_serve(code, queue, (gateway, api_sockets), (management, [management_socket])))
     finally:

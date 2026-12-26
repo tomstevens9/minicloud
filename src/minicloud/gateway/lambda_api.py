@@ -6,7 +6,6 @@ https://docs.aws.amazon.com/lambda/latest/api/API_Operations.html
 import asyncio
 import base64
 import binascii
-import hashlib
 import json
 import platform
 import re
@@ -37,9 +36,25 @@ from minicloud.functions import (
     check_name,
 )
 from minicloud.gateway.errors import LambdaError, RequestError
+from minicloud.gateway.json_api import (
+    SIGNATURE_ERRORS,
+    SIGNING_HEADERS,
+    json_error,
+    json_response,
+    read_body,
+    sha256,
+)
 from minicloud.gateway.routing import parse_query
 from minicloud.gateway.signature import SignedRequest, authenticate, is_known
-from minicloud.identity import ACCOUNT, AccessKey, EntityNotFound, Identity, Kind, entity_arn
+from minicloud.identity import (
+    ACCOUNT,
+    AccessKey,
+    EntityNotFound,
+    Identity,
+    Kind,
+    Service,
+    entity_arn,
+)
 
 _PREFIX = "/2015-03-31/functions"
 _LATEST = "$LATEST"
@@ -50,13 +65,8 @@ _ARCHITECTURE = {"aarch64": "arm64"}.get(platform.machine(), platform.machine())
 # this much. That is one reason for not exposing it to the internet.
 _MAX_ZIP = 50 * 1024 * 1024
 _MAX_BODY = _MAX_ZIP * 4 // 3 + 64 * 1024
-# boto3 doesn't look at the answer until it has sent the whole body, so that has to be read even
-# if it is too long. Beyond this, the client only sees that the connection was closed.
-_MAX_DISCARDED_BODY = 128 * 1024 * 1024
 _MAX_PAGE = 50
 _MAX_PAGE_ASKED_FOR = 10_000
-
-_SIGNING_HEADERS = frozenset({"x-amz-date", "x-amz-content-sha256", "x-amz-security-token"})
 
 # Runtimes that AWS has, but this server doesn't.
 _OTHER_RUNTIMES = re.compile(
@@ -69,16 +79,6 @@ _FUNCTIONS_ERRORS: dict[type[FunctionsError], str] = {
     NoSpaceForCode: "CodeStorageExceededException",
     RoleNotUsable: "AccessDeniedException",
     TooManyInvocations: "TooManyRequestsException",
-}
-
-# The errors that signatures lead to, which are named after S3's.
-_SIGNATURE_ERRORS = {
-    "AccessDenied": "AccessDeniedException",
-    "AuthorizationHeaderMalformed": "InvalidSignatureException",
-    "InvalidAccessKeyId": "UnrecognizedClientException",
-    "InvalidToken": "UnrecognizedClientException",
-    "RequestTimeTooSkewed": "InvalidSignatureException",
-    "SignatureDoesNotMatch": "InvalidSignatureException",
 }
 
 type _Parameters = Mapping[str, Any]
@@ -134,7 +134,7 @@ async def _create(call: _Call) -> Response:
                 "AccessDeniedException", f"You are not authorized to perform iam:PassRole on {role}"
             )
         try:
-            call.identity.get_entity(Kind.ROLE, settings.role)
+            call.identity.get_role_for(Service.LAMBDA, settings.role)
         except EntityNotFound:
             raise _invalid(
                 "The role defined for the function cannot be assumed by Lambda."
@@ -147,17 +147,17 @@ async def _create(call: _Call) -> Response:
             raise _not_implemented(f"Code.{unknown[0]}")
         return call.functions.create(call.target.name, settings, _zip_file(code))
 
-    return _json(_describe(await run_in_threadpool(create), call.target.arn), 201)
+    return json_response(_describe(await run_in_threadpool(create), call.target.arn), 201)
 
 
 async def _get(call: _Call) -> Response:
     function = await run_in_threadpool(call.functions.get, call.target.name)
-    return _json({"Configuration": _describe(function, call.target.arn), "Code": {}})
+    return json_response({"Configuration": _describe(function, call.target.arn), "Code": {}})
 
 
 async def _get_configuration(call: _Call) -> Response:
     function = await run_in_threadpool(call.functions.get, call.target.name)
-    return _json(_describe(function, call.target.arn))
+    return json_response(_describe(function, call.target.arn))
 
 
 async def _list(call: _Call) -> Response:
@@ -178,14 +178,14 @@ async def _list(call: _Call) -> Response:
     }
     if page.truncated:
         result["NextMarker"] = page.entries[-1].name
-    return _json(result)
+    return json_response(result)
 
 
 async def _update_code(call: _Call) -> Response:
     def update() -> Function:
         return call.functions.update_code(call.target.name, _zip_file(call.parameters))
 
-    return _json(_describe(await run_in_threadpool(update), call.target.arn))
+    return json_response(_describe(await run_in_threadpool(update), call.target.arn))
 
 
 async def _delete(call: _Call) -> Response:
@@ -307,7 +307,7 @@ class LambdaApi:
             self._identity,
             self._region,
             datetime.now(UTC),
-            body_sha256=await run_in_threadpool(_sha256, body),
+            body_sha256=await run_in_threadpool(sha256, body),
         )
         if operation is None:
             raise LambdaError("NotImplemented", "This operation is not implemented.")
@@ -401,26 +401,7 @@ async def _read_body(request: Request, operation: _Operation | None, *, keep: bo
     else:
         limit = MAX_EVENT
         too_long = LambdaError("RequestTooLargeException", f"A request may have {limit} bytes.")
-    length = int(request.headers.get("content-length", "0"))
-    if length > _MAX_DISCARDED_BODY:
-        raise too_long
-    body = bytearray()
-    received = 0
-    async for chunk in request.stream():
-        received += len(chunk)
-        if received > _MAX_DISCARDED_BODY:
-            raise too_long
-        if keep and max(length, received) <= limit:
-            body += chunk
-        else:
-            body.clear()
-    if received > limit:
-        raise too_long
-    return bytes(body)
-
-
-def _sha256(body: bytes) -> str:
-    return hashlib.sha256(body).hexdigest()
+    return await read_body(request, limit, too_long, keep=keep)
 
 
 def _parse_parameters(body: bytes) -> dict[str, Any]:
@@ -447,7 +428,7 @@ def _refuse_unknown(
     parameters: _Parameters,
 ) -> None:
     for name in request.headers:
-        if name.startswith("x-amz-") and name not in _SIGNING_HEADERS | operation.headers:
+        if name.startswith("x-amz-") and name not in SIGNING_HEADERS | operation.headers:
             raise _not_implemented(name)
     for name in sorted(query.keys() - operation.query):
         raise _not_implemented(name)
@@ -552,16 +533,12 @@ def _describe(function: Function, arn: str) -> dict[str, object]:
     return description
 
 
-def _json(content: object, status: int = 200) -> Response:
-    return Response(json.dumps(content), status, media_type="application/json")
-
-
 def describe_error(error: Exception) -> RequestError:
     """What Lambda says about an error."""
     if isinstance(error, LambdaError):
         return error
     if isinstance(error, RequestError):
-        code = _SIGNATURE_ERRORS.get(error.code, "InvalidRequestContentException")
+        code = SIGNATURE_ERRORS.get(error.code, "InvalidRequestContentException")
         return LambdaError(code, error.message)
     if isinstance(error, InvalidSetting):
         return _invalid(str(error))
@@ -573,13 +550,6 @@ def describe_error(error: Exception) -> RequestError:
 
 
 def error_response(error: RequestError) -> Response:
-    fault = "User" if error.status < 500 else "Server"
-    body = {"Type": fault, "Message": error.message, "message": error.message}
     if error.code == "TooManyRequestsException":
-        body["Reason"] = "ConcurrentInvocationLimitExceeded"
-    return Response(
-        json.dumps(body),
-        error.status,
-        {**error.headers, "x-amzn-errortype": error.code},
-        "application/json",
-    )
+        return json_error(error, {"Reason": "ConcurrentInvocationLimitExceeded"})
+    return json_error(error)
