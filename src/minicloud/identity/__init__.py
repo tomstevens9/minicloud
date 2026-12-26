@@ -16,6 +16,7 @@ from minicloud.identity.models import (
     Entity,
     Kind,
     Page,
+    Service,
     entity_arn,
 )
 from minicloud.identity.snapshot import snapshot
@@ -36,6 +37,7 @@ __all__ = [
     "LimitExceeded",
     "MalformedPolicy",
     "Page",
+    "Service",
     "entity_arn",
     "snapshot",
 ]

@@ -15,6 +15,7 @@ from botocore.awsrequest import AWSRequest
 from botocore.credentials import Credentials
 from starlette.types import Message
 
+from minicloud.events import Events
 from minicloud.functions import Functions
 from minicloud.gateway import Gateway
 from minicloud.gateway.xml import parse
@@ -50,9 +51,11 @@ def make_gateway(identity: Identity, storage: Storage) -> Iterator[Gateway]:
     """A gateway with no functions."""
     with TemporaryDirectory() as directory:
         functions = Functions(Path(directory), identity, REGION, Path(directory, "api"))
+        events = Events(Path(directory, "events"), identity, storage, functions, REGION)
         try:
-            yield Gateway(identity, storage, functions, REGION)
+            yield Gateway(identity, storage, functions, events.schedules, REGION)
         finally:
+            events.close()
             functions.close()
 
 

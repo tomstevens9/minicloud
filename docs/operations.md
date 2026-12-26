@@ -51,8 +51,10 @@ Install [Podman](https://podman.io/docs/installation), which runs each function 
 
 ```bash
 apt-get update
-apt-get install -y --no-install-recommends podman uidmap passt
+apt-get install -y --no-install-recommends podman uidmap passt tzdata
 ```
+
+`tzdata` has the time zones that [schedules](../README.md#schedules) can use. Without it, they can only be in UTC.
 
 Give the `minicloud` user a range of user IDs that nothing else on the machine has. Containers run as those, not as `minicloud`. This adds a line to `/etc/subuid` and `/etc/subgid`, unless there is one already:
 
@@ -74,14 +76,14 @@ Up to 10 functions run at once. If their `MemorySize` together could be more tha
 
 ### Failed events
 
-When a new object triggers a function and the function fails three times, the event is kept. This prints each one as a line of JSON, with the function, the event, the error and the end of the function's log. It works whether or not the server is running:
+When a new object or a schedule triggers a function and the function fails three times, the event is kept. This prints each one as a line of JSON, with the function, the name of the schedule if there is one, the event, the error and the end of the function's log. It works whether or not the server is running:
 
 ```
 cd /
 runuser -u minicloud -- /opt/minicloud/.venv/bin/python -m minicloud failed-events --data-dir /var/lib/minicloud
 ```
 
-The log is whatever the function wrote, so treat it as confidential. Nothing tries these events again or removes them yet. Once the function works, upload the object again.
+The log is whatever the function wrote, so treat it as confidential. Nothing tries these events again or removes them yet. Once the function works, upload the object again, or invoke the function yourself with the event of a schedule.
 
 ## Configuring
 
@@ -130,7 +132,7 @@ cd /
 runuser -u minicloud -- /opt/minicloud/.venv/bin/python -m minicloud backup --data-dir /var/lib/minicloud "/var/backups/minicloud/$(date +%Y-%m-%d-%H%M%S).tar"
 ```
 
-- **A backup contains secret keys**, as well as all the objects, functions with their environment variables, and events that are waiting or have failed. After restoring, waiting events are delivered, so functions may run again for objects that they had already dealt with. Only its owner can read it. Keep it that way for any copies, and encrypt those that leave the machine.
+- **A backup contains secret keys**, as well as all the objects, functions with their environment variables, schedules, and events that are waiting or have failed. After restoring, waiting events are delivered, so functions may run again for objects that they had already dealt with. Schedules make up for the time since the backup with one run each, and any that were deleted since then are back. Only its owner can read it. Keep it that way for any copies, and encrypt those that leave the machine.
 - **Copy backups to another machine.** One on the same disk doesn't help when the disk fails.
 - **Back up `/etc/minicloud/minicloud.env` too.** It has the admin's secret, which isn't in the data.
 - Every backup is complete, so it takes as much space as the objects do. Old ones are not removed for you.
@@ -186,6 +188,8 @@ Each request is one line of JSON. The most useful fields are:
 | `disconnected` | The client went away before the response was finished |
 | `milliseconds` | How long the request took |
 
+A line with `schedule` and `exception` means that the next run of that schedule couldn't be worked out, most likely because its time zone is gone. The server tries again every minute.
+
 Each attempt to deliver an event to a function has a line too, with `event`, `function`, `attempt` and `result`. The result is `succeeded`, `retrying` if there will be another attempt, `failed` if that was the last, or `postponed` if this machine couldn't run the function. The reason for the last is its `exception`, and it doesn't count as an attempt. The line is written once the queue has stored the result. If it can't, for example because the disk is full, there are lines with only `event` and `exception` until it can. The function doesn't run again in the meantime, unless the server is restarted.
 
 To find the lines about one request, or all failures inside the server:
@@ -206,6 +210,7 @@ journalctl -u minicloud -o cat | grep '"exception"'
 | The health check says `unavailable` | Look for the last line with an `exception`. Check that the disk isn't full or failing |
 | Invoking a function gives a `ServiceException` | The line has the reason as its `exception`. Follow [Running functions](#running-functions) if something is missing |
 | Uploads don't trigger a function | Look for lines with its name as `function`, and [failed events](#failed-events) |
+| A schedule doesn't run its function | Check its `State` and time zone with `get_schedule`. Look for lines with the function's name as `function`, and [failed events](#failed-events). `AccessDeniedException` means that the schedule's role doesn't allow it |
 | Invoking a function gives a `TooManyRequestsException` | As many are running as `--max-functions` allows |
 | `Podman ignores the limits` | Copy the service file again. If you changed it, it needs `Delegate=yes` and `DelegateSubgroup=server` |
 | `could not remove a file` | Harmless. The server tries again when it next starts |

@@ -1,6 +1,6 @@
 # Mini cloud
 
-AWS-compatible object storage and functions, with users and permissions, that run on one Linux machine. You use it with AWS's own tools, such as `boto3`, pointed at your own server. New objects can trigger functions. Schedules and a web console are planned: see [SPEC.md](SPEC.md) for the scope and [PROGRESS.md](PROGRESS.md) for what works today.
+AWS-compatible object storage and functions, with users and permissions, that run on one Linux machine. You use it with AWS's own tools, such as `boto3`, pointed at your own server. New objects and schedules can trigger functions. A web console is planned: see [SPEC.md](SPEC.md) for the scope and [PROGRESS.md](PROGRESS.md) for what works today.
 
 It is still being built, and must not be exposed to the internet. To run it as a service, back it up and upgrade it, follow the [operations guide](docs/operations.md).
 
@@ -263,6 +263,72 @@ It prints `hello`, a few seconds later.
 uv run python -m minicloud failed-events --data-dir data
 ```
 
+### Schedules
+
+A schedule runs a function at a fixed interval or at set times. This is like AWS's EventBridge Scheduler. This runs `count-objects` from [Functions](#functions) every morning at 8:00 in London. Save it as `schedule.py`, and run it like `example.py`:
+
+```python
+import json
+import os
+
+import boto3
+
+settings = {
+    "endpoint_url": "http://127.0.0.1:9000",
+    "region_name": "home-1",
+    "aws_access_key_id": os.environ["MINICLOUD_ADMIN_ACCESS_KEY_ID"],
+    "aws_secret_access_key": os.environ["MINICLOUD_ADMIN_SECRET_ACCESS_KEY"],
+}
+iam = boto3.client("iam", **settings)
+scheduler = boto3.client("scheduler", **settings)
+function = "arn:aws:lambda:home-1:000000000000:function:count-objects"
+
+# The schedule may run only the functions that this role allows.
+trust = {
+    "Effect": "Allow",
+    "Principal": {"Service": "scheduler.amazonaws.com"},
+    "Action": "sts:AssumeRole",
+}
+allow = {"Effect": "Allow", "Action": "lambda:InvokeFunction", "Resource": function}
+role = iam.create_role(
+    RoleName="run-count-objects",
+    AssumeRolePolicyDocument=json.dumps({"Version": "2012-10-17", "Statement": [trust]}),
+)
+iam.put_role_policy(
+    RoleName="run-count-objects",
+    PolicyName="invoke",
+    PolicyDocument=json.dumps({"Version": "2012-10-17", "Statement": [allow]}),
+)
+
+scheduler.create_schedule(
+    Name="count-every-morning",
+    ScheduleExpression="cron(0 8 * * ? *)",
+    ScheduleExpressionTimezone="Europe/London",
+    FlexibleTimeWindow={"Mode": "OFF"},
+    Target={
+        "Arn": function,
+        "RoleArn": role["Role"]["Arn"],
+        "Input": json.dumps({"bucket": "photos"}),
+    },
+)
+print(scheduler.get_schedule(Name="count-every-morning")["State"])
+```
+
+It prints `ENABLED`.
+
+- There are three kinds of `ScheduleExpression`, and [AWS's guide](https://docs.aws.amazon.com/scheduler/latest/UserGuide/schedule-types.html) describes them all:
+  - `rate(5 minutes)` runs at once, and then at that interval. The units are minutes, hours and days.
+  - `cron(0 8 ? * MON-FRI *)` runs at set times. The fields are minutes, hours, day of month, month, day of week and year. This isn't the same as in crontab: exactly one of the two days must be `?`, and Sunday is 1.
+  - `at(2027-01-31T08:00:00)` runs once, or at once if that time has passed. The schedule stays afterwards, unless you set `ActionAfterCompletion="DELETE"`.
+- Times are in UTC unless you set `ScheduleExpressionTimezone`. When the clocks go forward, times that they skip don't run. When they go back, times that happen twice run only the second time. So a schedule that runs every few minutes pauses for that hour: use `rate` or UTC for those.
+- **After the server has been down, each schedule that missed any runs makes up for them with one,** as soon as the server is back. If it matters when a run was due, put `<aws.scheduler.scheduled-time>` in `Input`. The function gets the time instead. `<aws.scheduler.schedule-arn>`, `<aws.scheduler.execution-id>` and `<aws.scheduler.attempt-number>` work too.
+- Runs are tried up to three times and kept if they fail, like the events of [triggers](#triggers). They can also run more than once.
+- Nothing checks that the function exists when you create a schedule. If it doesn't, or the role doesn't allow it, the runs are among the failed events.
+- To pause a schedule, call `update_schedule` with `State="DISABLED"`. This replaces every setting, so pass the others again too. Runs that it misses while it is disabled are not made up for, except that of an `at` schedule.
+- Deleting or disabling a schedule doesn't stop a run that is already waiting or being retried.
+- A run doesn't wait for the one before it to finish. If functions can't run for a long time, for example without Podman, the runs of that time all wait in the queue.
+- Someone who may create or update schedules also needs `iam:PassRole` for the schedule's role.
+
 ### Limitations
 
 Know these before you rely on functions. "Differences from AWS" in [SPEC.md](SPEC.md) has the full list of where they differ from Lambda.
@@ -300,7 +366,7 @@ A newer server upgrades the data directory when it starts. After that, older ser
 
 ## Supported operations
 
-S3, IAM and Lambda are supported so far. Anything not listed here returns an error, and never silently succeeds.
+S3, IAM, Lambda and EventBridge Scheduler are supported so far. Anything not listed here returns an error, and never silently succeeds.
 
 ### S3
 
@@ -323,7 +389,7 @@ CRC32 is the only additional checksum supported, and it is what `boto3` sends by
 |---|---|
 | CreateUser, GetUser, ListUsers, DeleteUser | Delete a user's access keys and policies first |
 | CreateAccessKey, ListAccessKeys, DeleteAccessKey | Up to two for each user |
-| CreateRole, GetRole, ListRoles, DeleteRole | Only `lambda.amazonaws.com` can be trusted |
+| CreateRole, GetRole, ListRoles, DeleteRole | Only `lambda.amazonaws.com` and `scheduler.amazonaws.com` can be trusted |
 | PutUserPolicy, GetUserPolicy, ListUserPolicies, DeleteUserPolicy | Up to 2,048 characters in total for each user |
 | PutRolePolicy, GetRolePolicy, ListRolePolicies, DeleteRolePolicy | Up to 10,240 characters in total for each role |
 
@@ -335,6 +401,16 @@ CRC32 is the only additional checksum supported, and it is what `boto3` sends by
 | GetFunction, GetFunctionConfiguration, ListFunctions, DeleteFunction | The code can't be downloaded again |
 | UpdateFunctionCode | To change anything else, delete the function and create it again |
 | Invoke | Waits for the result. Up to 6 MB each way |
+
+### EventBridge Scheduler
+
+| Operations | Notes |
+|---|---|
+| CreateSchedule, UpdateSchedule | Only for functions. With `ScheduleExpression`, `ScheduleExpressionTimezone`, `State`, `Description`, `ActionAfterCompletion`, and the target's `Arn`, `RoleArn` and `Input`. `FlexibleTimeWindow` must be `OFF` |
+| GetSchedule, DeleteSchedule | |
+| ListSchedules | With name prefix, state and pagination |
+
+The only schedule group is `default`.
 
 ## Cleaning up abandoned uploads
 

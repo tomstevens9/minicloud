@@ -22,7 +22,7 @@ class FunctionNotFound(FunctionsError):
 
 
 class RoleNotUsable(FunctionsError):
-    """The function's role has been deleted."""
+    """The function's role has been deleted, or replaced by one that isn't for functions."""
 
 
 class NoSpaceForCode(FunctionsError):

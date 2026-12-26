@@ -177,6 +177,7 @@ An unsupported operation or setting returns an error. It never silently succeeds
 - Schedules can invoke only functions. Other targets, start and end dates, flexible time windows, retry policies, dead-letter queues, encryption keys, tags and schedule groups return `NotImplemented`, which is not a Scheduler error in AWS. The group `default` is the only one.
 - A scheduled run gets the same three attempts as any other event. AWS lets each schedule set its own number, up to 185.
 - A scheduled run that fails for the last time is kept, like any other event. AWS sends it to the schedule's dead-letter queue, if it has one.
+- `cron` expressions can't have ranges that wrap around, such as `FRI-MON`, or `LW`. AWS doesn't say whether it accepts them.
 - After the server has been down, a schedule that missed any runs makes up for them with one. See "Decisions made".
 - IAM requests must be a POST with the parameters in the body. AWS also accepts them in the URL.
 
@@ -228,6 +229,8 @@ Signature Version 4 needs the original secret key, so access keys can't be store
 - **Missed runs: one, as soon as the server is back.** AWS says nothing about this, because Scheduler isn't meant to be down. However many runs a schedule missed, it runs once, for the latest of them, and then continues at its usual times. Skipping them all could lose a nightly job because of a short restart. Running them all could start hundreds at once. `<aws.scheduler.scheduled-time>` in the input tells the function when the run was due. A one-time schedule that was missed runs late. A disabled schedule misses nothing.
 - **An `at` time that has already passed runs at once.** AWS says only that this "may" happen when a schedule is enabled again after its time.
 - **A schedule's role is checked at every run**, so that taking away a permission works immediately. A refusal counts as a failed attempt. A role that is missing or doesn't trust `scheduler.amazonaws.com` is refused with `ValidationException` when the schedule is stored, and a function's role must trust `lambda.amazonaws.com`. AWS doesn't document the first error, which has not been checked against real AWS.
+- **A schedule's function isn't checked** when the schedule is stored, because AWS doesn't mention such a check. If it doesn't exist, the runs end up among the failed events.
+- **A schedule and the queue share a database**, so that queuing a run and moving the schedule on to the next time are one transaction. A crash can't lose or repeat a run between the two.
 - **Time zones come from the machine's own database**, through Python's `zoneinfo`. This avoids a new dependency, but the machine needs its `tzdata` package.
 
 ## Decisions still open

@@ -13,17 +13,16 @@ history. Keep this file short: replace what is out of date, don't add a diary.
 | 4. Deployment | Done, reviewed and merged into `main` |
 | 5. Functions | Done, reviewed and merged into `main` |
 | 6. Events | Done, reviewed and merged into `main` |
-| 7. Schedules | Acceptance tests written on `milestone-7-schedules`, waiting for a human to review them |
+| 7. Schedules | Done on `milestone-7-schedules`, waiting for review and merge |
 | 8. Console and doc site | Not started |
 
 ## Next step
 
-1. Review the acceptance tests for milestone 7, `test_schedules.py` and `test_schedule_runs.py`, and
-   the decisions about schedules in `SPEC.md`. They fail until it is implemented.
-2. Implement it. The tests can't wait for a change to or from daylight saving, or for the end of a
-   month, so calculating times needs unit tests of its own.
-3. The new tests add several minutes to the acceptance job in `check.yml`, which stops after 10 and
-   has taken up to 7. It may need a higher limit.
+1. Review and merge `milestone-7-schedules`. A human has approved its acceptance tests and the
+   decisions in them, but not yet the two later ones in `SPEC.md`: that a schedule's function isn't
+   checked, and that schedules share a database with the queue.
+2. On a new branch, change the current milestone in `CLAUDE.md` to 8. Make the two decisions that are
+   still open in `SPEC.md`, write the acceptance tests, and stop for a human to review them.
 
 ## Known gaps
 
@@ -43,6 +42,12 @@ history. Keep this file short: replace what is out of date, don't add a diary.
   machine's memory.
 - Failed events are kept for ever, and can't be tried again or removed until milestone 8.
 - Waiting events can keep Invoke from getting a turn, because both share one limit.
+- If functions can't run for a long time, every run of a schedule in that time waits in the queue,
+  and they all run afterwards. Only runs missed while the server was down are combined.
+- Deleting the same schedule twice returns `ResourceNotFoundException` the second time, also when
+  `boto3` repeats a request because it lost the response.
+- Some Scheduler errors and defaults have not been checked against real AWS, because its documentation
+  doesn't give them. See "Decisions made" in `SPEC.md`.
 - A function that takes the whole server down with it is tried again at every start, because
   interrupted attempts don't count.
 - Bodies of Lambda requests are held in memory before the signature is checked: up to 70 MB for each

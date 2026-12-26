@@ -26,6 +26,8 @@ class QueuedEvent:
     payload: str
     attempts: int
     """How many have failed."""
+    role: str | None
+    """For a run of a schedule, the role that has to allow it."""
 
 
 @dataclass(frozen=True)
@@ -41,13 +43,16 @@ class FailedEvent:
     """The end of what the function wrote in the last attempt."""
     queued_at: datetime
     failed_at: datetime
+    schedule: str | None
+    """The name of the schedule that it is a run of, if it is one."""
 
 
 class Queue:
     """Safe to use from several threads. Every method blocks on the disk."""
 
     def __init__(self, path: Path) -> None:
-        self._database = Database(path, schema.STEPS)
+        self.database = Database(path, schema.STEPS)
+        """For the schedules, which have to be in the same one."""
 
     @classmethod
     def in_directory(cls, directory: Path) -> "Queue":
@@ -55,15 +60,15 @@ class Queue:
         return cls(directory / DATABASE)
 
     def close(self) -> None:
-        self._database.close()
+        self.database.close()
 
     def check(self) -> None:
         """Raise an exception unless this component can work."""
-        self._database.check()
+        self.database.check()
 
     def add(self, events: Iterable[NewEvent]) -> None:
         """Add events, except those that are in the queue already."""
-        with self._database.transaction() as database:
+        with self.database.transaction() as database:
             database.executemany(
                 "INSERT INTO events (id, number, function, payload, queued_at) "
                 "VALUES (?, ?, ?, ?, ?) "
@@ -82,8 +87,8 @@ class Queue:
         """
         # Only one look at the clock, or an event could become due unnoticed between two.
         now = _now()
-        columns = "SELECT id, function, payload, attempts FROM events WHERE failed_at IS NULL"
-        with self._database.transaction() as database:
+        columns = "SELECT id, function, payload, attempts, role FROM events WHERE failed_at IS NULL"
+        with self.database.transaction() as database:
             # Each of these reads only the rows that it returns, however long the queue is.
             rows = database.execute(
                 f"{columns} AND due_at > 0 AND due_at <= ? ORDER BY due_at, position LIMIT ?",
@@ -98,31 +103,42 @@ class Queue:
         return [QueuedEvent(*row) for row in rows], (due_at and (due_at - now) / 1000)
 
     def remove(self, event_id: str) -> None:
-        with self._database.transaction() as database:
+        with self.database.transaction() as database:
             database.execute("DELETE FROM events WHERE id = ?", (event_id,))
 
     def postpone(self, event_id: str, seconds: float) -> None:
         """Try again later, without counting this as an attempt."""
-        with self._database.transaction() as database:
+        with self.database.transaction() as database:
             database.execute("UPDATE events SET due_at = ? WHERE id = ?", (_now(seconds), event_id))
 
     def record_failure(
-        self, event_id: str, error: str, log: str, retry_after: float | None
+        self, event_id: str, error: str, log: str, retry_after: float | None, payload: str
     ) -> None:
-        """Count a failed attempt. Without `retry_after`, it was the last."""
+        """Count a failed attempt. Without `retry_after`, it was the last.
+
+        `payload` is what the function was given. It is kept if there are no more attempts.
+        """
         failed_at = _now() if retry_after is None else None
-        with self._database.transaction() as database:
+        with self.database.transaction() as database:
             database.execute(
                 "UPDATE events SET attempts = attempts + 1, error = ?, log = ?, due_at = ?, "
-                "failed_at = ? WHERE id = ?",
-                (error, log, _now(retry_after or 0), failed_at, event_id),
+                "failed_at = ?, payload = coalesce(?, payload) WHERE id = ?",
+                (
+                    error,
+                    log,
+                    _now(retry_after or 0),
+                    failed_at,
+                    payload if retry_after is None else None,
+                    event_id,
+                ),
             )
 
     def failed(self) -> list[FailedEvent]:
         """Oldest first."""
-        with self._database.transaction() as database:
+        with self.database.transaction() as database:
             rows = database.execute(
-                "SELECT id, function, payload, attempts, error, log, queued_at, failed_at "
+                "SELECT id, function, payload, attempts, error, log, queued_at, failed_at, "
+                "schedule "
                 "FROM events WHERE failed_at IS NOT NULL ORDER BY position"
             ).fetchall()
         return [
@@ -135,8 +151,19 @@ class Queue:
                 log,
                 _to_datetime(queued_at),
                 _to_datetime(failed_at),
+                schedule,
             )
-            for event_id, function, payload, attempts, error, log, queued_at, failed_at in rows
+            for (
+                event_id,
+                function,
+                payload,
+                attempts,
+                error,
+                log,
+                queued_at,
+                failed_at,
+                schedule,
+            ) in rows
         ]
 
 

@@ -1,4 +1,4 @@
-"""Takes events from the storage component, and runs the functions that they trigger.
+"""Takes events from the storage component and from schedules, and runs their functions.
 
 An event is always in at least one of two databases. Storage records it together with the object.
 This component copies it to its own queue, and only then does storage forget it. It leaves the
@@ -20,9 +20,12 @@ from pathlib import Path
 
 from starlette.concurrency import run_in_threadpool
 
+from minicloud.events.keywords import fill_in_attempt
 from minicloud.events.message import object_created
 from minicloud.events.queue import NewEvent, Queue, QueuedEvent
+from minicloud.events.schedules import Schedules
 from minicloud.functions import Functions, FunctionsError, FunctionsUnavailable, Outcome
+from minicloud.identity import Identity, Service
 from minicloud.storage import Storage
 
 _log = logging.getLogger("minicloud.events")
@@ -35,10 +38,15 @@ _MAX_PAUSE = 60
 _PAUSE_AFTER_ERROR = 5
 
 
+class _NotAllowed(Exception):
+    """A schedule's role doesn't allow its run."""
+
+
 class Events:
     def __init__(
         self,
         directory: Path,
+        identity: Identity,
         storage: Storage,
         functions: Functions,
         region: str,
@@ -47,6 +55,8 @@ class Events:
         """The second attempt comes `retry_delay` seconds after the first fails, and the third
         after twice as long again."""
         self._queue = Queue.in_directory(directory)
+        self.schedules = Schedules(self._queue.database, region)
+        self._identity = identity
         self._storage = storage
         self._functions = functions
         self._region = region
@@ -77,6 +87,7 @@ class Events:
                 loop.call_soon_threadsafe(self._wake.set)
 
         self._storage.announce_events(announce)
+        self.schedules.announce_changes(announce)
         self._dispatcher = asyncio.create_task(self._dispatch())
 
     async def stop(self) -> None:
@@ -98,7 +109,10 @@ class Events:
             # Taking turns, so that neither endless uploads nor a problem in storage stops events
             # that are in the queue already.
             pause = min(
-                await self._or_pause(self._collect), await self._or_pause(self._start_deliveries)
+                [
+                    await self._or_pause(step)
+                    for step in (self._queue_schedules, self._collect, self._start_deliveries)
+                ]
             )
             with suppress(TimeoutError):
                 async with asyncio.timeout(pause):
@@ -111,6 +125,14 @@ class Events:
         except Exception:
             _write_log(exception=traceback.format_exc())
             return _PAUSE_AFTER_ERROR
+
+    async def _queue_schedules(self) -> float:
+        """Queue the runs of schedules that are due. Return how long it is until the next."""
+        seconds = await run_in_threadpool(
+            self.schedules.queue_due,
+            lambda name, problem: _write_log(schedule=name, exception=problem),
+        )
+        return _MAX_PAUSE if seconds is None else min(seconds, _MAX_PAUSE)
 
     async def _collect(self) -> float:
         """Move some new events from storage to the queue. Return how long to wait before more."""
@@ -178,11 +200,16 @@ class Events:
             "attempt": event.attempts + 1,
         }
         error, log = None, ""
+        payload = event.payload
+        if event.role is not None:
+            payload = fill_in_attempt(payload, event.attempts + 1)
         try:
+            if event.role is not None:
+                await run_in_threadpool(self._check_role, event.role, event.function)
             outcome = await self._functions.invoke(
                 event.function,
                 self._functions.arn(event.function),
-                event.payload.encode(),
+                payload.encode(),
                 event.id,
                 wait=True,
             )
@@ -194,6 +221,9 @@ class Events:
             pause = min(self._retry_delay, _PAUSE_AFTER_ERROR)
             self._resume_at = time.monotonic() + pause
             return partial(self._queue.postpone, event.id, self._retry_delay), entry
+        except _NotAllowed as problem:
+            entry["error"] = "AccessDeniedException"
+            error = f"AccessDeniedException: {problem}"
         except FunctionsError as problem:
             entry["error"] = type(problem).__name__
             error = f"{type(problem).__name__}: {problem}"
@@ -212,8 +242,17 @@ class Events:
         final = event.attempts + 1 >= _MAX_ATTEMPTS
         retry_after = None if final else self._retry_delay * 2**event.attempts
         entry["result"] = "failed" if final else "retrying"
-        store = partial(self._queue.record_failure, event.id, error[:_MAX_ERROR], log, retry_after)
+        store = partial(
+            self._queue.record_failure, event.id, error[:_MAX_ERROR], log, retry_after, payload
+        )
         return store, entry
+
+    def _check_role(self, role: str, function: str) -> None:
+        action = "lambda:InvokeFunction"
+        if not self._identity.role_allows(
+            role, Service.SCHEDULER, action, self._functions.arn(function)
+        ):
+            raise _NotAllowed(f"The schedule's role {role} doesn't allow {action} on {function}")
 
 
 def _describe(outcome: Outcome) -> tuple[str, str]:
