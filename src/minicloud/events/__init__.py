@@ -1,6 +1,7 @@
 """A durable queue of events, schedules, and running the functions that they trigger."""
 
 from minicloud.events.errors import (
+    EventNotFound,
     InvalidSchedule,
     ScheduleError,
     ScheduleExists,
@@ -19,6 +20,7 @@ from minicloud.events.snapshot import snapshot
 
 __all__ = [
     "GROUP",
+    "EventNotFound",
     "Events",
     "FailedEvent",
     "InvalidSchedule",

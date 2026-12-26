@@ -17,7 +17,7 @@ from minicloud.database import Database
 from minicloud.functions import schema
 from minicloud.functions.code import CodeFiles
 from minicloud.functions.errors import FunctionExists, FunctionNotFound
-from minicloud.functions.models import Function, Page, Settings
+from minicloud.functions.models import Function, Invocation, Outcome, Page, Settings
 from minicloud.functions.settings import check_name, check_settings
 from minicloud.functions.snapshot import DATABASE
 
@@ -32,6 +32,9 @@ SELECT name, handler, role, timeout, memory, environment, code_size, code_sha256
     code_file
 FROM functions WHERE name > ? ORDER BY name LIMIT ?
 """
+
+# How many invocations of each function are kept.
+_MAX_INVOCATIONS = 50
 
 
 class Store:
@@ -115,6 +118,33 @@ class Store:
             database.execute("DELETE FROM functions WHERE name = ?", (name,))
         self.code.remove(file)
 
+    def record_invocation(self, name: str, request_id: str, outcome: Outcome) -> None:
+        """Keep the log of an invocation, unless the function has been deleted in the meantime."""
+        with self._database.transaction() as database:
+            database.execute(
+                "INSERT INTO invocations (function, request_id, failed, log, ended_at) "
+                "SELECT name, ?, ?, ?, ? FROM functions WHERE name = ?",
+                (request_id, outcome.failed, outcome.log, _now(), name),
+            )
+            database.execute(
+                "DELETE FROM invocations WHERE function = ? AND position <= ("
+                "SELECT position FROM invocations WHERE function = ? "
+                "ORDER BY position DESC LIMIT 1 OFFSET ?)",
+                (name, name, _MAX_INVOCATIONS),
+            )
+
+    def recent_invocations(self, name: str) -> list[Invocation]:
+        with self._database.transaction() as database:
+            rows = database.execute(
+                "SELECT request_id, failed, log, ended_at FROM invocations WHERE function = ? "
+                "ORDER BY position DESC",
+                (name,),
+            ).fetchall()
+        return [
+            Invocation(request_id, bool(failed), log, _to_datetime(ended_at))
+            for request_id, failed, log, ended_at in rows
+        ]
+
     def hold(self, name: str) -> tuple[Function, str]:
         """A function and its code file, which is kept until code.let_go() is called."""
         with self._database.transaction() as database:
@@ -143,12 +173,16 @@ def _to_function(row: tuple[Any, ...]) -> Function:
         Settings(handler, role, timeout, memory, json.loads(environment)),
         code_size,
         code_sha256,
-        datetime.fromtimestamp(0, UTC) + timedelta(milliseconds=modified_at),
+        _to_datetime(modified_at),
     )
 
 
 def _checksum(code: bytes) -> str:
     return base64.b64encode(hashlib.sha256(code).digest()).decode()
+
+
+def _to_datetime(milliseconds: int) -> datetime:
+    return datetime.fromtimestamp(0, UTC) + timedelta(milliseconds=milliseconds)
 
 
 def _now() -> int:

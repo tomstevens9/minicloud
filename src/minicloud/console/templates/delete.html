@@ -1,0 +1,9 @@
+{% extends "layout.html" %}
+{% block title %}{{ title }}{% endblock %}
+{% block content %}
+<p>This can't be undone:</p>
+<p><code>{{ what }}</code></p>
+<p>It belongs to {{ where }}.</p>
+<form method="post" action="{{ action }}"><button>Delete</button></form>
+<p><a href="{{ cancel }}">Cancel</a></p>
+{% endblock %}

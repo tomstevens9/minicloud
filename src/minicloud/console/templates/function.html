@@ -1,0 +1,33 @@
+{% extends "layout.html" %}
+{% block title %}Function {{ function.name }}{% endblock %}
+{% block content %}
+<dl>
+<dt>ARN</dt><dd>{{ arn }}</dd>
+<dt>Handler</dt><dd>{{ function.settings.handler }}</dd>
+<dt>Role</dt><dd>{{ function.settings.role }}</dd>
+<dt>Timeout</dt><dd>{{ function.settings.timeout }} seconds</dd>
+<dt>Memory</dt><dd>{{ function.settings.memory }} MiB</dd>
+<dt>Code</dt><dd>{{ function.code_size | size }}, changed {{ function.modified_at | time }}</dd>
+<dt>Environment variables</dt><dd>{{ variables | join(", ") or "None" }}</dd>
+</dl>
+<h2>Recent invocations</h2>
+{% if invocations is none %}
+<p>You need permission for {{ logs_action }} to see these.</p>
+{% elif invocations %}
+<table>
+<thead><tr><th>Ended</th><th>Result</th><th>Request ID</th><th>End of the log</th></tr></thead>
+<tbody>
+{% for invocation, log in invocations %}
+<tr>
+<td class="short">{{ invocation.ended_at | time }}</td>
+<td>{{ "Failed" if invocation.failed else "Succeeded" }}</td>
+<td><code>{{ invocation.request_id }}</code></td>
+<td><pre>{{ log }}</pre></td>
+</tr>
+{% endfor %}
+</tbody>
+</table>
+{% else %}
+<p>None yet</p>
+{% endif %}
+{% endblock %}

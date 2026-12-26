@@ -1,0 +1,27 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{% block title %}{% endblock %} - Mini cloud</title>
+<link rel="stylesheet" href="/console/style.css">
+</head>
+<body>
+<header>
+<strong>Mini cloud</strong>
+{% block navigation %}
+<nav>
+{% for title in ["Buckets", "Users", "Roles", "Functions", "Failed events"] %}
+<a href="{{ address(title | lower | replace(" ", "-")) }}">{{ title }}</a>
+{% endfor %}
+<a href="/docs/">Documentation</a>
+</nav>
+<form method="post" action="{{ address("sign-out") }}"><button>Sign out</button></form>
+{% endblock %}
+</header>
+<main>
+<h1>{{ self.title() }}</h1>
+{% block content %}{% endblock %}
+</main>
+</body>
+</html>

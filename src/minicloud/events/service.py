@@ -22,7 +22,7 @@ from starlette.concurrency import run_in_threadpool
 
 from minicloud.events.keywords import fill_in_attempt
 from minicloud.events.message import object_created
-from minicloud.events.queue import NewEvent, Queue, QueuedEvent
+from minicloud.events.queue import FailedEvent, NewEvent, Queue, QueuedEvent
 from minicloud.events.schedules import Schedules
 from minicloud.functions import Functions, FunctionsError, FunctionsUnavailable, Outcome
 from minicloud.identity import Identity, Service
@@ -62,6 +62,7 @@ class Events:
         self._region = region
         self._retry_delay = retry_delay
         self._wake = asyncio.Event()
+        self._announce: Callable[[], None] = lambda: None
         self._dispatcher: asyncio.Task[None] | None = None
         # By the ID of the event that each is delivering.
         self._deliveries: dict[str, asyncio.Task[None]] = {}
@@ -77,6 +78,24 @@ class Events:
         """Raise an exception unless this component can work."""
         self._queue.check()
 
+    def failed(self, *, after: int = 0, limit: int) -> list[FailedEvent]:
+        """Events that there will be no more attempts to deliver, oldest first.
+
+        They start after the event with the position `after`.
+        """
+        return self._queue.failed(after=after, limit=limit)
+
+    def get_failed(self, event_id: str) -> FailedEvent:
+        return self._queue.get_failed(event_id)
+
+    def retry(self, event_id: str) -> None:
+        """Deliver a failed event as if it were new, with the same number of attempts."""
+        self._queue.retry(event_id)
+        self._announce()
+
+    def delete_failed(self, event_id: str) -> None:
+        self._queue.delete_failed(event_id)
+
     def start(self) -> None:
         """Deliver events until told to stop. The API must be ready for functions to use."""
         loop = asyncio.get_running_loop()
@@ -86,6 +105,7 @@ class Events:
             with suppress(RuntimeError):
                 loop.call_soon_threadsafe(self._wake.set)
 
+        self._announce = announce
         self._storage.announce_events(announce)
         self.schedules.announce_changes(announce)
         self._dispatcher = asyncio.create_task(self._dispatch())

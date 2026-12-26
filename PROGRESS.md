@@ -13,16 +13,13 @@ history. Keep this file short: replace what is out of date, don't add a diary.
 | 4. Deployment | Done, reviewed and merged into `main` |
 | 5. Functions | Done, reviewed and merged into `main` |
 | 6. Events | Done, reviewed and merged into `main` |
-| 7. Schedules | Done on `milestone-7-schedules`, waiting for review and merge |
-| 8. Console and doc site | Not started |
+| 7. Schedules | Done, reviewed and merged into `main` |
+| 8. Console and doc site | Implemented on `milestone-8-console`, waiting for review |
 
 ## Next step
 
-1. Review and merge `milestone-7-schedules`. A human has approved its acceptance tests and the
-   decisions in them, but not yet the two later ones in `SPEC.md`: that a schedule's function isn't
-   checked, and that schedules share a database with the queue.
-2. On a new branch, change the current milestone in `CLAUDE.md` to 8. Make the two decisions that are
-   still open in `SPEC.md`, write the acceptance tests, and stop for a human to review them.
+Review and merge milestone 8. It is the last one in `SPEC.md`, so v1 is then complete. What comes
+after it hasn't been decided.
 
 ## Known gaps
 
@@ -40,7 +37,9 @@ history. Keep this file short: replace what is out of date, don't add a diary.
 - Some IAM error codes have not been checked against real AWS. See "Decisions made" in `SPEC.md`.
 - The limit on functions counts them, not their memory. Ten large ones can still use up a small
   machine's memory.
-- Failed events are kept for ever, and can't be tried again or removed until milestone 8.
+- Failed events are kept until someone retries or deletes them in the console, and nothing warns that
+  there are any.
+- The console has been tried only in Chromium.
 - Waiting events can keep Invoke from getting a turn, because both share one limit.
 - If functions can't run for a long time, every run of a schedule in that time waits in the queue,
   and they all run afterwards. Only runs missed while the server was down are combined.
@@ -62,8 +61,9 @@ history. Keep this file short: replace what is out of date, don't add a diary.
 
 ## Working on this machine
 
-- The tests in `test_installation.py` and `test_function*.py` need Podman, and the internet at least
-  once.
+- The tests in `test_installation.py`, `test_function*.py` and `test_console*.py` need Podman, and the
+  internet at least once. Those of the console run Chromium in a container of about 1 GB, which the
+  first run builds in about a minute.
 - `uv` is in `~/.local/bin`, which may not be on the `PATH`. Without it, `make check` fails with a
   misleading "Formatting: run 'make fix'".
 - `/tmp` is a small RAM disk with a quota, so the 1 GB transfer test can fail with "Disk quota

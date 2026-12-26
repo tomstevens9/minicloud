@@ -35,3 +35,9 @@ def test_retries_are_like_lambdas_by_default() -> None:
 def test_region_must_be_usable_by_boto3() -> None:
     with pytest.raises(SettingsError, match="MINICLOUD_REGION"):
         load_settings(["--data-dir", "data"], ENVIRONMENT | {"MINICLOUD_REGION": "My House"})
+
+
+def test_doc_site_is_optional() -> None:
+    assert load_settings(["--data-dir", "data"], ENVIRONMENT).docs_dir is None
+    settings = load_settings(["--data-dir", "data", "--docs-dir", "site"], ENVIRONMENT)
+    assert str(settings.docs_dir) == "site"

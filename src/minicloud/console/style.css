@@ -1,0 +1,106 @@
+body {
+  margin: 0;
+  color: #1c2430;
+  background: #fff;
+  font: 16px/1.5 system-ui, sans-serif;
+}
+
+header {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 1.5rem;
+  align-items: center;
+  padding: 0.75rem 1.5rem;
+  background: #eef2f6;
+}
+
+nav {
+  display: flex;
+  flex: 1;
+  flex-wrap: wrap;
+  gap: 1rem;
+}
+
+main {
+  padding: 0 1.5rem 3rem;
+}
+
+h1,
+td a {
+  overflow-wrap: anywhere;
+}
+
+a {
+  color: #0b5cad;
+}
+
+table {
+  width: 100%;
+  border-collapse: collapse;
+}
+
+th,
+td {
+  padding: 0.5rem 1rem 0.5rem 0;
+  border-bottom: 1px solid #d5dce4;
+  text-align: left;
+  vertical-align: top;
+}
+
+td p {
+  margin: 0 0 0.5rem;
+  overflow-wrap: anywhere;
+}
+
+.short {
+  white-space: nowrap;
+}
+
+.even {
+  table-layout: fixed;
+}
+
+.even th:last-child {
+  width: 6rem;
+}
+
+pre {
+  max-height: 20rem;
+  margin: 0;
+  overflow: auto;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+dt {
+  font-weight: 600;
+}
+
+dd {
+  margin: 0 0 0.5rem;
+  overflow-wrap: anywhere;
+}
+
+[role="alert"] {
+  padding: 0.75rem 1rem;
+  border-left: 4px solid #b3261e;
+  background: #fdecea;
+}
+
+.fields {
+  display: grid;
+  gap: 1rem;
+  max-width: 24rem;
+}
+
+.fields input {
+  display: block;
+  box-sizing: border-box;
+  width: 100%;
+}
+
+input,
+button {
+  padding: 0.35rem 0.75rem;
+  font: inherit;
+}

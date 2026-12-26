@@ -5,10 +5,17 @@ from collections.abc import Iterable
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
+from typing import Any
 
 from minicloud.database import Database
 from minicloud.events import schema
+from minicloud.events.errors import EventNotFound
 from minicloud.events.snapshot import DATABASE
+
+_FAILED = (
+    "SELECT id, function, payload, attempts, error, log, schedule, position, queued_at, failed_at "
+    "FROM events WHERE failed_at IS NOT NULL"
+)
 
 
 @dataclass(frozen=True)
@@ -41,10 +48,12 @@ class FailedEvent:
     error: str
     log: str
     """The end of what the function wrote in the last attempt."""
-    queued_at: datetime
-    failed_at: datetime
     schedule: str | None
     """The name of the schedule that it is a run of, if it is one."""
+    position: int
+    """In the queue, which never changes."""
+    queued_at: datetime
+    failed_at: datetime
 
 
 class Queue:
@@ -133,38 +142,59 @@ class Queue:
                 ),
             )
 
-    def failed(self) -> list[FailedEvent]:
-        """Oldest first."""
+    def failed(self, *, after: int = 0, limit: int | None = None) -> list[FailedEvent]:
+        """Oldest first, starting after a position in the queue."""
         with self.database.transaction() as database:
             rows = database.execute(
-                "SELECT id, function, payload, attempts, error, log, queued_at, failed_at, "
-                "schedule "
-                "FROM events WHERE failed_at IS NOT NULL ORDER BY position"
+                f"{_FAILED} AND position > ? ORDER BY position LIMIT ?",
+                # SQLite takes a negative number to mean all of them.
+                (after, -1 if limit is None else limit),
             ).fetchall()
-        return [
-            FailedEvent(
-                event_id,
-                function,
-                payload,
-                attempts,
-                error,
-                log,
-                _to_datetime(queued_at),
-                _to_datetime(failed_at),
-                schedule,
+        return [_to_failed_event(row) for row in rows]
+
+    def get_failed(self, event_id: str) -> FailedEvent:
+        with self.database.transaction() as database:
+            row = database.execute(f"{_FAILED} AND id = ?", (event_id,)).fetchone()
+        if row is None:
+            raise EventNotFound
+        return _to_failed_event(row)
+
+    def retry(self, event_id: str) -> None:
+        """Forget that an event has failed, so that it is due now and gets all its attempts."""
+        with self.database.transaction() as database:
+            changed = database.execute(
+                "UPDATE events SET attempts = 0, due_at = 0, error = NULL, log = NULL, "
+                "failed_at = NULL WHERE id = ? AND failed_at IS NOT NULL",
+                (event_id,),
             )
-            for (
-                event_id,
-                function,
-                payload,
-                attempts,
-                error,
-                log,
-                queued_at,
-                failed_at,
-                schedule,
-            ) in rows
-        ]
+            if not changed.rowcount:
+                raise EventNotFound
+
+    def delete_failed(self, event_id: str) -> None:
+        with self.database.transaction() as database:
+            deleted = database.execute(
+                "DELETE FROM events WHERE id = ? AND failed_at IS NOT NULL", (event_id,)
+            )
+            if not deleted.rowcount:
+                raise EventNotFound
+
+
+def _to_failed_event(row: tuple[Any, ...]) -> FailedEvent:
+    event_id, function, payload, attempts, error, log, schedule, position, queued_at, failed_at = (
+        row
+    )
+    return FailedEvent(
+        event_id,
+        function,
+        payload,
+        attempts,
+        error,
+        log,
+        schedule,
+        position,
+        _to_datetime(queued_at),
+        _to_datetime(failed_at),
+    )
 
 
 def _now(later: float = 0) -> int:

@@ -241,3 +241,11 @@ def test_guide_backs_up_and_restores(machine: Machine) -> None:
     assert machine.s3(("get_object", {"Bucket": "bucket", "Key": "backed-up"})) == "original"
     listing = machine.run("systemctl show minicloud --property User --value")
     assert listing.strip() == "minicloud"
+
+
+def test_console_and_doc_site_are_installed(machine: Machine) -> None:
+    """The service serves both, with the site built from the documents on the machine."""
+    console = machine.run("curl --silent --show-error --fail http://127.0.0.1:9001/console/")
+    assert "Secret access key" in console
+    site = machine.run("curl --silent --show-error --fail http://127.0.0.1:9001/docs/")
+    assert "Mini cloud" in site

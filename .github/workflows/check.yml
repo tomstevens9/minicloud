@@ -46,13 +46,18 @@ jobs:
         run: make workflows
 
   tests:
-    name: Tests (${{ matrix.suite }}, Python ${{ matrix.python }})
+    name: Tests (${{ matrix.suite.name }}, Python ${{ matrix.python }})
     runs-on: ubuntu-latest
     timeout-minutes: 20
     strategy:
       fail-fast: false
       matrix:
-        suite: [unit, acceptance]
+        # The acceptance tests take too long for one job. The first of theirs has every file that
+        # the second doesn't.
+        suite:
+          - { name: unit, tests: tests/unit }
+          - { name: acceptance, tests: "tests/acceptance --ignore-glob=*/test_console*" }
+          - { name: console, tests: "tests/acceptance/test_console*.py" }
         # The oldest version we support, and the newest.
         python: ["3.12", "3.14"]
     env:
@@ -64,6 +69,7 @@ jobs:
       - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
       # Fails if uv.lock doesn't match pyproject.toml.
       - run: uv sync --locked
-      - run: make "$SUITE"
+      # Without quotes, because it can be several arguments.
+      - run: uv run pytest $TESTS
         env:
-          SUITE: ${{ matrix.suite }}
+          TESTS: ${{ matrix.suite.tests }}

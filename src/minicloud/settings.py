@@ -27,6 +27,8 @@ class Settings:
     retry_delay: int
     """In seconds, after the first failed attempt to deliver an event."""
     region: str
+    docs_dir: Path | None
+    """Where the doc site is, if it has been built."""
     admin_access_key_id: str
     admin_secret_access_key: str = field(repr=False)
 
@@ -97,7 +99,13 @@ def load_settings(arguments: Sequence[str], environment: Mapping[str, str]) -> S
     parser.add_argument("--host", default="127.0.0.1", help="address to listen on")
     parser.add_argument("--port", type=int, default=9000, help="port to listen on")
     parser.add_argument(
-        "--management-port", type=int, default=9001, help="port for the health check"
+        "--management-port",
+        type=int,
+        default=9001,
+        help="port for the console, the doc site and the health check",
+    )
+    parser.add_argument(
+        "--docs-dir", type=Path, help="the doc site, which `make docs` builds in the directory site"
     )
     _add_min_free(
         parser, "refuse uploads that would leave less than this many MiB of the disk free"
@@ -135,6 +143,7 @@ def load_settings(arguments: Sequence[str], environment: Mapping[str, str]) -> S
         max_functions=options.max_functions,
         retry_delay=options.retry_delay,
         region=region,
+        docs_dir=options.docs_dir,
         admin_access_key_id=_required(environment, "MINICLOUD_ADMIN_ACCESS_KEY_ID"),
         admin_secret_access_key=_required(environment, "MINICLOUD_ADMIN_SECRET_ACCESS_KEY"),
     )

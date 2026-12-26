@@ -1,5 +1,5 @@
 .DEFAULT_GOAL := check
-.PHONY: setup check format-check lint types dead-code workflows test unit acceptance fix
+.PHONY: setup check format-check lint types dead-code workflows test unit acceptance docs fix
 
 UV := uv run --quiet
 
@@ -31,6 +31,9 @@ unit: ## Everything but the boto3 tests
 
 acceptance: ## Only the boto3 tests
 	@$(UV) pytest tests/acceptance
+
+docs: ## Build the doc site in the directory site
+	@uv run --quiet --locked --isolated --only-group docs mkdocs build --strict
 
 fix: ## Apply formatting and safe lint fixes
 	@$(UV) ruff format .

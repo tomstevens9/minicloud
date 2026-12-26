@@ -12,7 +12,7 @@ from minicloud.functions.errors import (
     TooManyInvocations,
 )
 from minicloud.functions.image import build_image
-from minicloud.functions.models import Function, Outcome, Page, Settings
+from minicloud.functions.models import Function, Invocation, Outcome, Page, Settings
 from minicloud.functions.service import Functions
 from minicloud.functions.settings import MAX_EVENT, RUNTIME, check_name
 from minicloud.functions.snapshot import snapshot
@@ -28,6 +28,7 @@ __all__ = [
     "FunctionsError",
     "FunctionsUnavailable",
     "InvalidSetting",
+    "Invocation",
     "NoSpaceForCode",
     "Outcome",
     "Page",

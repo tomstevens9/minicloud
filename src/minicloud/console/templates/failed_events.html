@@ -1,0 +1,32 @@
+{% extends "layout.html" %}
+{% block title %}Failed events{% endblock %}
+{% block content %}
+{% if events %}
+<table class="even">
+<thead><tr><th>What failed</th><th>Event</th><th>End of the log</th><th></th></tr></thead>
+<tbody>
+{% for event in events %}
+<tr>
+<td>
+<p>Function {{ event.function }}</p>
+{% if event.schedule %}
+<p>Schedule {{ event.schedule }}</p>
+{% endif %}
+<p>{{ event.failed_at | time }}, after {{ event.attempts }} attempts</p>
+<p>{{ event.error }}</p>
+</td>
+<td><pre>{{ event.payload | json }}</pre></td>
+<td><pre>{{ event.log }}</pre></td>
+<td>
+<form method="post" action="{{ address("failed-events", event.id, "retry") }}"><button>Retry</button></form>
+<form action="{{ address("failed-events", event.id, "delete") }}"><button>Delete</button></form>
+</td>
+</tr>
+{% endfor %}
+</tbody>
+</table>
+{% else %}
+<p>None that you may see</p>
+{% endif %}
+{% include "next_page.html" %}
+{% endblock %}

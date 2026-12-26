@@ -27,7 +27,9 @@ from starlette.types import ASGIApp
 
 from minicloud import events, functions, identity, storage
 from minicloud.backup import BackupError, Snapshot, back_up, is_unfinished, restore
+from minicloud.console import Console
 from minicloud.database import NewerDataDirectory
+from minicloud.doc_site import DocSite
 from minicloud.events import Events
 from minicloud.functions import Functions, FunctionsUnavailable
 from minicloud.gateway import Gateway
@@ -191,7 +193,11 @@ def _start(arguments: Sequence[str]) -> None:
         ]
         management_socket = _listen(settings.host, settings.management_port)
         gateway = Gateway(users, objects, code, queue.schedules, settings.region)
-        management = Management([objects.check, users.check, code.check, queue.check])
+        management = Management(
+            [objects.check, users.check, code.check, queue.check],
+            Console(users, objects, code, queue, settings.region),
+            DocSite(settings.docs_dir),
+        )
         asyncio.run(_serve(code, queue, (gateway, api_sockets), (management, [management_socket])))
     finally:
         shutil.rmtree(runtime_dir, ignore_errors=True)

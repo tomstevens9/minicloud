@@ -11,7 +11,7 @@ from datetime import UTC, datetime
 from starlette.concurrency import run_in_threadpool
 from starlette.requests import ClientDisconnect, Request
 from starlette.responses import Response
-from starlette.types import Message, Receive, Scope, Send
+from starlette.types import Receive, Scope, Send
 
 from minicloud.events import ScheduleError, Schedules
 from minicloud.functions import Functions, FunctionsError, FunctionsUnavailable
@@ -23,6 +23,7 @@ from minicloud.gateway.routing import check_headers, choose_operation, parse_que
 from minicloud.gateway.signature import SignedRequest, authenticate, signed_service
 from minicloud.gateway.xml import render
 from minicloud.identity import Identity, IdentityError
+from minicloud.request_body import TrackedReceive, finish_body
 from minicloud.storage import (
     BucketExists,
     BucketNotEmpty,
@@ -61,23 +62,6 @@ _STORAGE_ERRORS: dict[type[StorageError], str] = {
 
 _log = logging.getLogger("minicloud.requests")
 
-# Unread bodies up to this size are read and thrown away so that the connection can be reused.
-_MAX_DISCARDED_BODY = 1024 * 1024
-
-
-class _TrackedReceive:
-    """Passes on the request body, and notes when the end of it has arrived."""
-
-    def __init__(self, receive: Receive) -> None:
-        self._receive = receive
-        self.finished = False
-
-    async def __call__(self) -> Message:
-        message = await self._receive()
-        if message["type"] == "http.request" and not message.get("more_body", False):
-            self.finished = True
-        return message
-
 
 class Gateway:
     def __init__(
@@ -96,7 +80,7 @@ class Gateway:
         self._region = region
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
-        body = _TrackedReceive(receive)
+        body = TrackedReceive(receive)
         request = Request(scope, body)
         started = time.monotonic()
         entry: dict[str, object] = {
@@ -113,7 +97,7 @@ class Gateway:
                 response.headers[name] = str(entry["request_id"])
             entry["status"] = response.status_code
             if not body.finished:
-                await _finish_body(request, response)
+                await finish_body(request, response)
             await response(scope, receive, send)
         except ClientDisconnect:
             entry["disconnected"] = True
@@ -224,19 +208,3 @@ def _render_error(error: RequestError, request_id: str) -> bytes:
         [("Code", error.code), ("Message", error.message), ("RequestId", request_id)],
         namespace=None,
     )
-
-
-async def _finish_body(request: Request, response: Response) -> None:
-    """Deal with a body that was not read, which would be mistaken for the next request."""
-    # A chunked body doesn't say how long it is, so it could go on for ever.
-    chunked = "transfer-encoding" in request.headers
-    length = int(request.headers.get("content-length", "0"))
-    if length == 0 and not chunked:
-        return
-    # A client that sent Expect is waiting for permission to send its body, so there is nothing
-    # to read. It gets the refusal instead.
-    if "expect" not in request.headers and not chunked and length <= _MAX_DISCARDED_BODY:
-        async for _ in request.stream():
-            pass
-    else:
-        response.headers["connection"] = "close"

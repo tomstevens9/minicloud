@@ -1,0 +1,38 @@
+{% extends "layout.html" %}
+{% block title %}{{ title }} {{ entity.name }}{% endblock %}
+{% block content %}
+<dl>
+<dt>ARN</dt><dd>{{ arn }}</dd>
+<dt>ID</dt><dd>{{ entity.id }}</dd>
+<dt>Created</dt><dd>{{ entity.created_at | time }}</dd>
+</dl>
+{% if entity.trust_policy %}
+<h2>Who can use it</h2>
+<pre>{{ entity.trust_policy | json }}</pre>
+{% endif %}
+{% if keys_action %}
+<h2>Access keys</h2>
+{% if keys is none %}
+<p>You need permission for {{ keys_action }} to see these.</p>
+{% else %}
+<ul>
+{% for key in keys %}
+<li><code>{{ key.id }}</code>, created {{ key.created_at | time }}</li>
+{% else %}
+<li>None yet</li>
+{% endfor %}
+</ul>
+{% endif %}
+{% endif %}
+<h2>Policies</h2>
+{% if missing %}
+<p>You need permission for {{ missing | join(" and ") }} to see these.</p>
+{% else %}
+{% for name, document in policies %}
+<h3>{{ name }}</h3>
+<pre>{{ document | json }}</pre>
+{% else %}
+<p>None yet</p>
+{% endfor %}
+{% endif %}
+{% endblock %}

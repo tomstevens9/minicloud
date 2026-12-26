@@ -4,6 +4,8 @@ version = "0.1.0"
 description = "A small AWS-compatible cloud: object storage, identity and functions"
 requires-python = ">=3.12"
 dependencies = [
+    "jinja2>=3.1.6",
+    "python-multipart>=0.0.37",
     "starlette>=1.11.2",
     "uvicorn>=0.58.0",
 ]
@@ -13,11 +15,15 @@ dev = [
     "boto3",
     "boto3-stubs[iam,lambda,s3,scheduler]",
     "mypy",
+    "playwright>=1.66.1",
     "pytest",
     "pytest-timeout",
     "ruff",
     "vulture",
     "zizmor",
+]
+docs = [
+    "mkdocs>=1.6.1,<2",
 ]
 
 [build-system]

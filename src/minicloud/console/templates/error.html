@@ -1,0 +1,6 @@
+{% extends "layout.html" %}
+{% block title %}Not done{% endblock %}
+{% block navigation %}{% if signed_in %}{{ super() }}{% endif %}{% endblock %}
+{% block content %}
+<p role="alert">{{ alert }}</p>
+{% endblock %}
