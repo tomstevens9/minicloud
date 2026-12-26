@@ -22,6 +22,16 @@ def test_admin_key_is_required(name: str) -> None:
         load_settings(["--data-dir", "data"], ENVIRONMENT | {name: ""})
 
 
+@pytest.mark.parametrize("option", ["--max-functions", "--retry-delay"])
+def test_limits_must_be_positive(option: str) -> None:
+    with pytest.raises(SettingsError, match=option):
+        load_settings(["--data-dir", "data", option, "0"], ENVIRONMENT)
+
+
+def test_retries_are_like_lambdas_by_default() -> None:
+    assert load_settings(["--data-dir", "data"], ENVIRONMENT).retry_delay == 60
+
+
 def test_region_must_be_usable_by_boto3() -> None:
     with pytest.raises(SettingsError, match="MINICLOUD_REGION"):
         load_settings(["--data-dir", "data"], ENVIRONMENT | {"MINICLOUD_REGION": "My House"})

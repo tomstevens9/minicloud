@@ -91,3 +91,44 @@ class CompletedPart:
     number: int
     md5: str
     crc32: str | None = None
+
+
+@dataclass(frozen=True)
+class Origin:
+    """The request that something came from, for the events about it."""
+
+    principal: str = ""
+    """The ID of the user or role that sent it."""
+    address: str = ""
+    request_id: str = ""
+
+
+@dataclass(frozen=True)
+class Notification:
+    """New objects in a bucket trigger this function, if their keys match."""
+
+    id: str
+    function: str
+    """The function's name."""
+    prefix: str | None = None
+    """URL-encoded, like the suffix."""
+    suffix: str | None = None
+
+
+@dataclass(frozen=True)
+class ObjectCreated:
+    """An event: an upload made an object that triggers a function."""
+
+    number: int
+    """Greater than that of any earlier event."""
+    id: str
+    function: str
+    notification: str
+    bucket: str
+    key: str
+    size: int
+    etag: str
+    upload_id: str | None
+    """The multipart upload that made the object, if one did."""
+    origin: Origin
+    happened_at: datetime

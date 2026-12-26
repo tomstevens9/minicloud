@@ -21,7 +21,7 @@ from minicloud.identity.errors import (
     InvalidInput,
     LimitExceeded,
 )
-from minicloud.identity.models import AccessKey, AccessKeyInfo, Entity, Kind, Page
+from minicloud.identity.models import ACCOUNT, AccessKey, AccessKeyInfo, Entity, Kind, Page
 from minicloud.identity.snapshot import DATABASE
 
 # https://docs.aws.amazon.com/IAM/latest/UserGuide/reference_iam-quotas.html
@@ -91,6 +91,20 @@ class Identity:
             rows = database.execute(query, (parameter,)).fetchall()
         statements = [statement for (document,) in rows for statement in _parse_policy(document)]
         return policy.is_allowed(statements, action, resource)
+
+    def principal_id(self, caller: AccessKey) -> str:
+        """The unique ID of the user or role that a key belongs to. The admin has the account's."""
+        if caller == self._admin:
+            return ACCOUNT
+        if caller.token is not None:
+            _, role = self._sessions.get(caller.id, (None, ""))
+            return role
+        with self._database.transaction() as database:
+            row = database.execute(
+                "SELECT user FROM access_keys WHERE id = ?", (caller.id,)
+            ).fetchone()
+        # The key may have been deleted since the request was accepted.
+        return row[0] if row else ""
 
     # Temporary keys
 

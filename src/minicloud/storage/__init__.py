@@ -7,6 +7,7 @@ from minicloud.storage.errors import (
     InsufficientStorage,
     InvalidBucketName,
     InvalidKey,
+    InvalidNotifications,
     KeyTooLong,
     MetadataTooLarge,
     ObjectNotFound,
@@ -23,13 +24,16 @@ from minicloud.storage.models import (
     Digests,
     Listing,
     MultipartUpload,
+    Notification,
+    ObjectCreated,
     ObjectInfo,
     ObjectProperties,
+    Origin,
     Part,
     PartListing,
     UploadListing,
 )
-from minicloud.storage.snapshot import snapshot
+from minicloud.storage.snapshot import newest_event, snapshot
 from minicloud.storage.store import DataDirectoryInUse, Storage
 
 __all__ = [
@@ -43,14 +47,18 @@ __all__ = [
     "InsufficientStorage",
     "InvalidBucketName",
     "InvalidKey",
+    "InvalidNotifications",
     "KeyTooLong",
     "Listing",
     "MetadataTooLarge",
     "MultipartUpload",
+    "Notification",
+    "ObjectCreated",
     "ObjectInfo",
     "ObjectNotFound",
     "ObjectProperties",
     "ObjectReader",
+    "Origin",
     "Part",
     "PartListing",
     "PartNotFound",
@@ -61,5 +69,6 @@ __all__ = [
     "Upload",
     "UploadListing",
     "UploadNotFound",
+    "newest_event",
     "snapshot",
 ]

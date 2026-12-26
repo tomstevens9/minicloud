@@ -11,13 +11,13 @@ from pathlib import Path
 
 from starlette.concurrency import run_in_threadpool
 
-from minicloud.functions.errors import FunctionsUnavailable, RoleNotUsable
+from minicloud.functions.errors import FunctionsUnavailable, RoleNotUsable, TooManyInvocations
 from minicloud.functions.image import IMAGE, require_image
 from minicloud.functions.models import Function, Outcome, Page, Settings
 from minicloud.functions.podman import OutputTooLong, podman, program, remove, run_container
 from minicloud.functions.settings import MAX_EVENT, RUNTIME
 from minicloud.functions.store import Store
-from minicloud.identity import AccessKey, EntityNotFound, Identity
+from minicloud.identity import ACCOUNT, AccessKey, EntityNotFound, Identity
 
 _SOURCES = Path(__file__).parent
 _SUPERVISOR = (_SOURCES / "supervisor.py").read_text()
@@ -46,9 +46,17 @@ class Functions:
     """Methods that are not `async` may block on the disk, and are safe to use from threads."""
 
     def __init__(
-        self, directory: Path, identity: Identity, region: str, api_socket: Path, min_free: int = 0
+        self,
+        directory: Path,
+        identity: Identity,
+        region: str,
+        api_socket: Path,
+        min_free: int = 0,
+        max_running: int = 10,
     ) -> None:
         """Containers use the API through `api_socket`. Something else has to listen on it."""
+        self.max_running = max_running
+        self._slots = asyncio.Semaphore(max_running)
         self._store = Store(directory, min_free)
         self._identity = identity
         self._region = region
@@ -96,8 +104,22 @@ class Functions:
         )
         await remove(listing.split())
 
-    async def invoke(self, name: str, arn: str, event: bytes, request_id: str) -> Outcome:
-        """Run a function in a new container. `event` must be JSON."""
+    def arn(self, name: str) -> str:
+        return f"arn:aws:lambda:{self._region}:{ACCOUNT}:function:{name}"
+
+    async def invoke(
+        self, name: str, arn: str, event: bytes, request_id: str, *, wait: bool = False
+    ) -> Outcome:
+        """Run a function in a new container. `event` must be JSON.
+
+        If too many are running already, this either waits or raises TooManyInvocations.
+        """
+        if not wait and self._slots.locked():
+            raise TooManyInvocations("Too many functions are running. Try again later.")
+        async with self._slots:
+            return await self._invoke(name, arn, event, request_id)
+
+    async def _invoke(self, name: str, arn: str, event: bytes, request_id: str) -> Outcome:
         function, code = await run_in_threadpool(self._store.hold, name)
         try:
             await run_in_threadpool(self._used.touch)

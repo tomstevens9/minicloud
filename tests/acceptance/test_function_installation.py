@@ -140,7 +140,11 @@ def copy_files(machine: str) -> None:
         check=True,
     ).stdout
     archive = subprocess.run(
-        [tar, "--create", "--null", "--files-from=-", "--owner=0", "--group=0"],
+        # `podman cp` fails if there are more zeros at the end than tar needs.
+        [
+            *(tar, "--create", "--null", "--files-from=-", "--owner=0", "--group=0"),
+            "--blocking-factor=1",
+        ],
         cwd=ROOT,
         input=files,
         capture_output=True,

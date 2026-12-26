@@ -70,7 +70,18 @@ The service must be running, because it owns those directories. It doesn't need 
 
 To get security updates for Python later, run the last command again with `--update` at the end. This also removes the image that it replaces, or does so the next time if a function is still using it.
 
-Nothing limits how many functions run at once, so many together can use up the machine's memory. Read the other [limitations](../README.md#limitations) too before you rely on functions.
+Up to 10 functions run at once. If their `MemorySize` together could be more than the machine has to spare, set a lower `--max-functions`, as [Configuring](#configuring) shows. Read the [limitations](../README.md#limitations) too before you rely on functions.
+
+### Failed events
+
+When a new object triggers a function and the function fails three times, the event is kept. This prints each one as a line of JSON, with the function, the event, the error and the end of the function's log. It works whether or not the server is running:
+
+```
+cd /
+runuser -u minicloud -- /opt/minicloud/.venv/bin/python -m minicloud failed-events --data-dir /var/lib/minicloud
+```
+
+The log is whatever the function wrote, so treat it as confidential. Nothing tries these events again or removes them yet. Once the function works, upload the object again.
 
 ## Configuring
 
@@ -79,7 +90,7 @@ The [README](../README.md#settings) lists all the settings. Change them in `/etc
 - Set those that start with `MINICLOUD_` directly, one on each line.
 - Put command line options in `MINICLOUD_OPTIONS`, such as `MINICLOUD_OPTIONS=--port 9100 --min-free-mib 5000`.
 
-Then run `systemctl restart minicloud`. Requests and functions that are running get about 5 seconds to finish.
+Then run `systemctl restart minicloud`. Requests and invocations that are running get about 5 seconds to finish. Functions that are running for an event are stopped, and run again after the restart.
 
 Neither port is safe to expose to the internet. Traffic isn't encrypted, and the health check answers anyone.
 
@@ -119,7 +130,7 @@ cd /
 runuser -u minicloud -- /opt/minicloud/.venv/bin/python -m minicloud backup --data-dir /var/lib/minicloud "/var/backups/minicloud/$(date +%Y-%m-%d-%H%M%S).tar"
 ```
 
-- **A backup contains secret keys**, as well as all the objects, and functions with their environment variables. Only its owner can read it. Keep it that way for any copies, and encrypt those that leave the machine.
+- **A backup contains secret keys**, as well as all the objects, functions with their environment variables, and events that are waiting or have failed. After restoring, waiting events are delivered, so functions may run again for objects that they had already dealt with. Only its owner can read it. Keep it that way for any copies, and encrypt those that leave the machine.
 - **Copy backups to another machine.** One on the same disk doesn't help when the disk fails.
 - **Back up `/etc/minicloud/minicloud.env` too.** It has the admin's secret, which isn't in the data.
 - Every backup is complete, so it takes as much space as the objects do. Old ones are not removed for you.
@@ -175,6 +186,8 @@ Each request is one line of JSON. The most useful fields are:
 | `disconnected` | The client went away before the response was finished |
 | `milliseconds` | How long the request took |
 
+Each attempt to deliver an event to a function has a line too, with `event`, `function`, `attempt` and `result`. The result is `succeeded`, `retrying` if there will be another attempt, `failed` if that was the last, or `postponed` if this machine couldn't run the function. The reason for the last is its `exception`, and it doesn't count as an attempt. The line is written once the queue has stored the result. If it can't, for example because the disk is full, there are lines with only `event` and `exception` until it can. The function doesn't run again in the meantime, unless the server is restarted.
+
 To find the lines about one request, or all failures inside the server:
 
 ```bash
@@ -192,5 +205,7 @@ journalctl -u minicloud -o cat | grep '"exception"'
 | `RequestTimeTooSkewed` | The clocks of the client and the server differ by more than 15 minutes |
 | The health check says `unavailable` | Look for the last line with an `exception`. Check that the disk isn't full or failing |
 | Invoking a function gives a `ServiceException` | The line has the reason as its `exception`. Follow [Running functions](#running-functions) if something is missing |
+| Uploads don't trigger a function | Look for lines with its name as `function`, and [failed events](#failed-events) |
+| Invoking a function gives a `TooManyRequestsException` | As many are running as `--max-functions` allows |
 | `Podman ignores the limits` | Copy the service file again. If you changed it, it needs `Delegate=yes` and `DelegateSubgroup=server` |
 | `could not remove a file` | Harmless. The server tries again when it next starts |

@@ -167,6 +167,11 @@ An unsupported operation or setting returns an error. It never silently succeeds
 - A function's log has no `START`, `END` and `REPORT` lines, and only its last 4 KB is returned. Nothing keeps the rest yet.
 - A function whose modules take more than 10 seconds to import fails. AWS tries again, with the function's own timeout.
 - A zip file may have 50,000 entries, which may only be files and directories, not symbolic links. They must be stored or compressed with deflate, as nearly all zip files are, because Python can't safely limit the memory that other methods use.
+- Buckets can trigger only functions, and only for `s3:ObjectCreated:*`. Topics, queues, EventBridge, other event types and skipping the check that a function exists return `NotImplemented`.
+- Events leave out `x-amz-id-2`, because responses don't have it either. For the admin, `principalId` is the account's ID. For a function, it is the ID of its role, without a session name.
+- An event waits for as long as it takes. AWS drops events that have waited for hours.
+- When many functions are running, waiting events can keep Invoke from getting a turn. AWS doesn't say how it chooses.
+- An asynchronous event that fails for the last time is kept. AWS drops it unless the function has somewhere to send it.
 - IAM requests must be a POST with the parameters in the body. AWS also accepts them in the URL.
 
 ## Facts to build on
@@ -205,6 +210,14 @@ Signature Version 4 needs the original secret key, so access keys can't be store
 - **Secrets reach a container as input.** Any user of the machine can read a program's arguments, and Podman stores a container's environment variables on the disk.
 - **Lambda error codes and types:** AWS's documentation doesn't say what a wrong signature, a damaged zip file, a reserved environment variable or an unusable handler gives. We return `InvalidSignatureException`, `InvalidParameterValueException` for the next two, and the types `Runtime.ImportModuleError`, `Runtime.HandlerNotFound` and `Runtime.MarshalError`. Running out of memory is a `Runtime.ExitError` with `signal: killed`. None of these has been checked against real AWS.
 - **Containers have no network.** They reach the API port through a Unix socket, which is the only thing from the host that is mounted besides the function's code. Podman's own networks reach the internet, or need a recent version to block it.
+- **How many functions run at once:** 10 by default, changed with `--max-functions`. Invocations and events share the limit. Above it, Invoke returns AWS's 429 `TooManyRequestsException`, and events wait in the queue, which doesn't count as an attempt.
+- **Delays between attempts:** one minute, then two, as in Lambda. `--retry-delay` changes the first, and the second is always twice as long.
+- **Seeing failed events before the console exists:** a command, `python -m minicloud failed-events --data-dir DIR`, prints one JSON object for each. AWS has no API for this. Retrying them is left to milestone 8.
+- **An attempt cut short because the server stopped** doesn't count as one of the three, because it says nothing about the function.
+- **Only `s3:ObjectCreated:*` can be asked for.** Narrower types, such as `s3:ObjectCreated:Put`, are refused with `NotImplemented`. The event itself still says which operation it was.
+- **An attempt that fails because this machine can't run functions** doesn't count either, such as when Podman is missing or the disk is full. The event is tried again after the first delay, for as long as it takes. No other event starts a function for up to 5 seconds, so that a long queue doesn't keep the machine busy with attempts that can't succeed.
+- **Notification errors: `InvalidArgument`** for filters that overlap, a function that doesn't exist and an ID used twice. AWS says that these are refused, but not with which error. This has not been checked against real S3.
+- **Events cross from storage to the queue in two steps.** Storage records an event in the same transaction as the object. The events component copies it to its own database, and only then does storage forget it. That keeps each component's tables to itself, and a crash in between leaves the event in both, which its ID reveals. A backup copies storage first and then the queue, so that no event is lost. It leaves out events that are newer than its copy of storage, because their objects aren't in it.
 
 ## Decisions still open
 

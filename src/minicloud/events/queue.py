@@ -1,0 +1,148 @@
+"""The queue in SQLite. An event is removed when it has been delivered."""
+
+import time
+from collections.abc import Iterable
+from dataclasses import dataclass
+from datetime import UTC, datetime
+from pathlib import Path
+
+from minicloud.database import Database
+from minicloud.events import schema
+from minicloud.events.snapshot import DATABASE
+
+
+@dataclass(frozen=True)
+class NewEvent:
+    id: str
+    number: int
+    function: str
+    payload: str
+
+
+@dataclass(frozen=True)
+class QueuedEvent:
+    id: str
+    function: str
+    payload: str
+    attempts: int
+    """How many have failed."""
+
+
+@dataclass(frozen=True)
+class FailedEvent:
+    """An event that there will be no more attempts to deliver."""
+
+    id: str
+    function: str
+    payload: str
+    attempts: int
+    error: str
+    log: str
+    """The end of what the function wrote in the last attempt."""
+    queued_at: datetime
+    failed_at: datetime
+
+
+class Queue:
+    """Safe to use from several threads. Every method blocks on the disk."""
+
+    def __init__(self, path: Path) -> None:
+        self._database = Database(path, schema.STEPS)
+
+    @classmethod
+    def in_directory(cls, directory: Path) -> "Queue":
+        directory.mkdir(parents=True, exist_ok=True)
+        return cls(directory / DATABASE)
+
+    def close(self) -> None:
+        self._database.close()
+
+    def check(self) -> None:
+        """Raise an exception unless this component can work."""
+        self._database.check()
+
+    def add(self, events: Iterable[NewEvent]) -> None:
+        """Add events, except those that are in the queue already."""
+        with self._database.transaction() as database:
+            database.executemany(
+                "INSERT INTO events (id, number, function, payload, queued_at) "
+                "VALUES (?, ?, ?, ?, ?) "
+                "ON CONFLICT (id) DO NOTHING",
+                [
+                    (event.id, event.number, event.function, event.payload, _now())
+                    for event in events
+                ],
+            )
+
+    def due(self, limit: int) -> tuple[list[QueuedEvent], float | None]:
+        """Events that it is time to deliver, including any that are being delivered.
+
+        Those that have waited for another attempt come first, and then the oldest. Also returns how
+        many seconds it is until another is due, or None if none is waiting for its time.
+        """
+        # Only one look at the clock, or an event could become due unnoticed between two.
+        now = _now()
+        columns = "SELECT id, function, payload, attempts FROM events WHERE failed_at IS NULL"
+        with self._database.transaction() as database:
+            # Each of these reads only the rows that it returns, however long the queue is.
+            rows = database.execute(
+                f"{columns} AND due_at > 0 AND due_at <= ? ORDER BY due_at, position LIMIT ?",
+                (now, limit),
+            ).fetchall()
+            rows += database.execute(
+                f"{columns} AND due_at = 0 ORDER BY position LIMIT ?", (limit - len(rows),)
+            ).fetchall()
+            [due_at] = database.execute(
+                "SELECT min(due_at) FROM events WHERE failed_at IS NULL AND due_at > ?", (now,)
+            ).fetchone()
+        return [QueuedEvent(*row) for row in rows], (due_at and (due_at - now) / 1000)
+
+    def remove(self, event_id: str) -> None:
+        with self._database.transaction() as database:
+            database.execute("DELETE FROM events WHERE id = ?", (event_id,))
+
+    def postpone(self, event_id: str, seconds: float) -> None:
+        """Try again later, without counting this as an attempt."""
+        with self._database.transaction() as database:
+            database.execute("UPDATE events SET due_at = ? WHERE id = ?", (_now(seconds), event_id))
+
+    def record_failure(
+        self, event_id: str, error: str, log: str, retry_after: float | None
+    ) -> None:
+        """Count a failed attempt. Without `retry_after`, it was the last."""
+        failed_at = _now() if retry_after is None else None
+        with self._database.transaction() as database:
+            database.execute(
+                "UPDATE events SET attempts = attempts + 1, error = ?, log = ?, due_at = ?, "
+                "failed_at = ? WHERE id = ?",
+                (error, log, _now(retry_after or 0), failed_at, event_id),
+            )
+
+    def failed(self) -> list[FailedEvent]:
+        """Oldest first."""
+        with self._database.transaction() as database:
+            rows = database.execute(
+                "SELECT id, function, payload, attempts, error, log, queued_at, failed_at "
+                "FROM events WHERE failed_at IS NOT NULL ORDER BY position"
+            ).fetchall()
+        return [
+            FailedEvent(
+                event_id,
+                function,
+                payload,
+                attempts,
+                error,
+                log,
+                _to_datetime(queued_at),
+                _to_datetime(failed_at),
+            )
+            for event_id, function, payload, attempts, error, log, queued_at, failed_at in rows
+        ]
+
+
+def _now(later: float = 0) -> int:
+    return time.time_ns() // 1_000_000 + int(later * 1000)
+
+
+def _to_datetime(milliseconds: int) -> datetime:
+    return datetime.fromtimestamp(milliseconds / 1000, UTC)

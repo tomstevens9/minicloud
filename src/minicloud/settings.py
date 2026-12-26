@@ -7,6 +7,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 DEFAULT_REGION = "home-1"
+_MAX_RETRY_DELAY = 24 * 60 * 60
 
 
 class SettingsError(Exception):
@@ -21,6 +22,10 @@ class Settings:
     management_port: int
     min_free: int
     """How many bytes of the disk uploads must leave free."""
+    max_functions: int
+    """How many functions may run at once."""
+    retry_delay: int
+    """In seconds, after the first failed attempt to deliver an event."""
     region: str
     admin_access_key_id: str
     admin_secret_access_key: str = field(repr=False)
@@ -69,11 +74,24 @@ def load_build_settings(arguments: Sequence[str]) -> bool:
     return update
 
 
+def load_failed_events_settings(arguments: Sequence[str]) -> Path:
+    """The data directory whose failed events to print."""
+    parser = argparse.ArgumentParser(
+        prog="minicloud failed-events",
+        description="Print the events that functions failed to handle, as one JSON object on each "
+        "line. The server may be running. Run this as the server's user.",
+    )
+    parser.add_argument("--data-dir", type=Path, required=True, help="the server's data directory")
+    data_dir: Path = parser.parse_args(arguments).data_dir
+    return data_dir
+
+
 def load_settings(arguments: Sequence[str], environment: Mapping[str, str]) -> Settings:
     parser = argparse.ArgumentParser(
         prog="minicloud",
         description="Start the server. To copy its data, see `backup --help` and `restore --help`. "
-        "To prepare it for functions, see `build-runtime --help`.",
+        "To prepare it for functions, see `build-runtime --help`. To see the events that functions "
+        "failed to handle, see `failed-events --help`.",
     )
     parser.add_argument("--data-dir", type=Path, required=True, help="where everything is stored")
     parser.add_argument("--host", default="127.0.0.1", help="address to listen on")
@@ -84,8 +102,22 @@ def load_settings(arguments: Sequence[str], environment: Mapping[str, str]) -> S
     _add_min_free(
         parser, "refuse uploads that would leave less than this many MiB of the disk free"
     )
+    parser.add_argument(
+        "--max-functions", type=int, default=10, help="how many functions may run at once"
+    )
+    parser.add_argument(
+        "--retry-delay",
+        type=int,
+        default=60,
+        help="seconds to wait after a function fails to handle an event. The next wait is twice "
+        "as long, and the third failure is the last",
+    )
     options = parser.parse_args(arguments)
     min_free = _min_free(options)
+    if options.max_functions < 1:
+        raise SettingsError("--max-functions must be at least 1")
+    if not 1 <= options.retry_delay <= _MAX_RETRY_DELAY:
+        raise SettingsError(f"--retry-delay must be from 1 to {_MAX_RETRY_DELAY}")
 
     region = environment.get("MINICLOUD_REGION", DEFAULT_REGION)
     # boto3 accepts only regions that could be part of a host name.
@@ -100,6 +132,8 @@ def load_settings(arguments: Sequence[str], environment: Mapping[str, str]) -> S
         port=options.port,
         management_port=options.management_port,
         min_free=min_free,
+        max_functions=options.max_functions,
+        retry_delay=options.retry_delay,
         region=region,
         admin_access_key_id=_required(environment, "MINICLOUD_ADMIN_ACCESS_KEY_ID"),
         admin_secret_access_key=_required(environment, "MINICLOUD_ADMIN_SECRET_ACCESS_KEY"),

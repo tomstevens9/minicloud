@@ -18,7 +18,7 @@ import sqlite3
 import time
 import uuid
 import zlib
-from collections.abc import Iterable, Sequence
+from collections.abc import Callable, Iterable, Sequence
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -43,13 +43,17 @@ from minicloud.storage.models import (
     Digests,
     Listing,
     MultipartUpload,
+    Notification,
+    ObjectCreated,
     ObjectInfo,
     ObjectProperties,
+    Origin,
     Part,
     PartListing,
     UploadListing,
 )
 from minicloud.storage.names import check_bucket_name, check_key, check_metadata
+from minicloud.storage.notifications import check_notifications, find_match
 from minicloud.storage.snapshot import BACKUP_LOCK, DATABASE, OBJECTS
 from minicloud.storage.space import Space, full_disk_refused
 
@@ -65,6 +69,8 @@ _LIST_OBJECTS = """
 SELECT key, size, etag, crc32, content_type, content_encoding, metadata, modified_at
 FROM objects WHERE bucket = ? AND key >= ? AND key < ? ORDER BY key
 """
+
+_UNKNOWN = Origin()
 
 # Sorts after every key, because this byte never appears in UTF-8.
 _AFTER_EVERY_KEY = b"\xff"
@@ -97,6 +103,7 @@ class Storage:
         self._space = Space(directory, min_free)
         self._files = Files(directory / OBJECTS, self._space, backup_lock)
         self._remove_leftover_files()
+        self._announce: Callable[[], None] = lambda: None
 
     def close(self) -> None:
         self._database.close()
@@ -139,10 +146,57 @@ class Storage:
             database.execute("DELETE FROM buckets WHERE name = ?", (name,))
         self._files.remove(file for (file,) in files)
 
+    # Notifications and events
+
+    def set_notifications(self, bucket: str, notifications: Sequence[Notification]) -> None:
+        """Replace all of a bucket's notifications."""
+        check_notifications(notifications)
+        with self._database.transaction() as database:
+            _require_bucket(database, bucket)
+            database.execute("DELETE FROM notifications WHERE bucket = ?", (bucket,))
+            database.executemany(
+                "INSERT INTO notifications VALUES (?, ?, ?, ?, ?, ?)",
+                [
+                    (bucket, position, entry.id, entry.function, entry.prefix, entry.suffix)
+                    for position, entry in enumerate(notifications)
+                ],
+            )
+
+    def get_notifications(self, bucket: str) -> list[Notification]:
+        with self._database.transaction() as database:
+            _require_bucket(database, bucket)
+            return _notifications(database, bucket)
+
+    def announce_events(self, announce: Callable[[], None]) -> None:
+        """Call `announce` whenever there are new events, from any thread. It must not raise."""
+        self._announce = announce
+
+    def pending_events(self, limit: int) -> list[ObjectCreated]:
+        """The oldest events that have not been discarded."""
+        with self._database.transaction() as database:
+            rows = database.execute(
+                "SELECT number, id, function, notification, bucket, key, size, etag, upload, "
+                "principal, address, request, happened_at FROM events ORDER BY number LIMIT ?",
+                (limit,),
+            ).fetchall()
+        return [_to_event(row) for row in rows]
+
+    def discard_events(self, events: Iterable[ObjectCreated]) -> None:
+        """Forget events that are safely stored somewhere else."""
+        with self._database.transaction() as database:
+            database.executemany(
+                "DELETE FROM events WHERE number = ?", [(event.number,) for event in events]
+            )
+
     # Objects
 
     def create_upload(
-        self, bucket: str, key: str, properties: ObjectProperties, size: int = 0
+        self,
+        bucket: str,
+        key: str,
+        properties: ObjectProperties,
+        size: int = 0,
+        origin: Origin = _UNKNOWN,
     ) -> Upload:
         """Start writing an object. It doesn't exist until the upload is committed.
 
@@ -152,7 +206,7 @@ class Storage:
         check_metadata(properties.metadata)
         self.check_bucket(bucket)
         return self._files.create(
-            functools.partial(self._record_object, bucket, key, properties), size
+            functools.partial(self._record_object, bucket, key, properties, origin), size
         )
 
     def open_object(self, bucket: str, key: str) -> tuple[ObjectInfo, ObjectReader]:
@@ -296,7 +350,12 @@ class Storage:
         self._files.remove(files)
 
     def complete_upload(
-        self, bucket: str, key: str, upload_id: str, parts: Sequence[CompletedPart]
+        self,
+        bucket: str,
+        key: str,
+        upload_id: str,
+        parts: Sequence[CompletedPart],
+        origin: Origin = _UNKNOWN,
     ) -> ObjectInfo:
         """Make an object of the given parts, and discard any others. If this fails, do nothing."""
         with self._database.transaction() as database:
@@ -330,7 +389,10 @@ class Storage:
             unwanted |= set(
                 _replace_object(database, bucket, row, [(file, size) for file, size, *_ in chosen])
             )
+            triggered = _record_event(database, bucket, row, upload_id, origin)
         self._files.remove(unwanted)
+        if triggered:
+            self._announce()
         return _to_info(row)
 
     # Internals
@@ -340,6 +402,7 @@ class Storage:
         bucket: str,
         key: str,
         properties: ObjectProperties,
+        origin: Origin,
         file: str,
         size: int,
         digests: Digests,
@@ -359,7 +422,11 @@ class Storage:
             # The bucket may have been deleted during the upload.
             _require_bucket(database, bucket)
             replaced = _replace_object(database, bucket, row, [(file, size)])
+            triggered = _record_event(database, bucket, row, None, origin)
         self._files.remove(replaced)
+        # Like remove(), this must not raise, or the upload would be discarded.
+        if triggered:
+            self._announce()
 
     def _record_part(
         self,
@@ -429,6 +496,50 @@ def _replace_object(
     return replaced
 
 
+def _notifications(database: sqlite3.Connection, bucket: str) -> list[Notification]:
+    rows = database.execute(
+        "SELECT id, function, prefix, suffix FROM notifications WHERE bucket = ? ORDER BY position",
+        (bucket,),
+    ).fetchall()
+    return [Notification(*row) for row in rows]
+
+
+def _record_event(
+    database: sqlite3.Connection,
+    bucket: str,
+    row: tuple[Any, ...],
+    upload_id: str | None,
+    origin: Origin,
+) -> bool:
+    """Record that an object, described as for _to_info, was stored, if that triggers anything.
+
+    This is in the same transaction as the object, so that there is never one without the other.
+    """
+    key, size, etag, *_ = row
+    match = find_match(_notifications(database, bucket), key.decode())
+    if match is None:
+        return False
+    database.execute(
+        "INSERT INTO events (id, function, notification, bucket, key, size, etag, upload, "
+        "principal, address, request, happened_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        (
+            str(uuid.uuid4()),
+            match.function,
+            match.id,
+            bucket,
+            key,
+            size,
+            etag,
+            upload_id,
+            origin.principal,
+            origin.address,
+            origin.request_id,
+            time.time_ns() // 1_000_000,
+        ),
+    )
+    return True
+
+
 def _find_upload(
     database: sqlite3.Connection, bucket: str, key: str, upload_id: str
 ) -> MultipartUpload:
@@ -483,6 +594,24 @@ def _to_info(row: tuple[Any, ...]) -> ObjectInfo:
         content_encoding,
         json.loads(metadata),
         _to_datetime(modified_at),
+    )
+
+
+def _to_event(row: tuple[Any, ...]) -> ObjectCreated:
+    number, event_id, function, notification, bucket, key, size, etag, upload_id = row[:9]
+    principal, address, request_id, happened_at = row[9:]
+    return ObjectCreated(
+        number,
+        event_id,
+        function,
+        notification,
+        bucket,
+        key.decode(),
+        size,
+        etag,
+        upload_id,
+        Origin(principal, address, request_id),
+        datetime.fromtimestamp(happened_at / 1000, UTC),
     )
 
 

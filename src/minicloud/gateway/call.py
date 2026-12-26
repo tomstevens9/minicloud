@@ -9,12 +9,14 @@ from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass
 from urllib.parse import quote
 
+from starlette.concurrency import run_in_threadpool
 from starlette.requests import Request
 from starlette.responses import Response
 
+from minicloud.functions import Functions
 from minicloud.gateway.errors import S3Error
 from minicloud.gateway.xml import Content, render
-from minicloud.storage import Digests, Storage
+from minicloud.storage import Digests, Origin, Storage
 
 UNSIGNED_PAYLOAD = "UNSIGNED-PAYLOAD"
 
@@ -25,6 +27,7 @@ _MAX_DOCUMENT = 8 * 1024 * 1024
 @dataclass(frozen=True)
 class Call:
     storage: Storage
+    functions: Functions
     region: str
     request: Request
     bucket: str
@@ -32,6 +35,16 @@ class Call:
     query: Mapping[str, str]
     is_allowed: Callable[[str, str], bool]
     """Whether the caller may perform an action on an ARN. It may block on the disk."""
+    request_id: str
+    principal_id: Callable[[], str]
+    """The unique ID of the caller. It may block on the disk."""
+
+    async def origin(self) -> Origin:
+        """What events say about this request."""
+        client = self.request.client
+        # Functions use a Unix socket, which has no address, but they are on this machine.
+        address = client.host if client and client.host else "127.0.0.1"
+        return Origin(await run_in_threadpool(self.principal_id), address, self.request_id)
 
     def header(self, name: str) -> str | None:
         """The value of a header, joining repeated ones as S3 does."""

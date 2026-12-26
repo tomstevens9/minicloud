@@ -84,18 +84,23 @@ async def remove(names: Sequence[str]) -> None:
 
 
 async def _start(arguments: Sequence[str], *, stdin: int) -> Process:
-    return await asyncio.create_subprocess_exec(
-        program(),
-        *arguments,
-        stdin=stdin,
-        stdout=PIPE,
-        stderr=PIPE,
-        env=_environment(os.environ),
-        # Podman refuses to start in a directory that it can't read.
-        cwd="/",
-        # Ctrl+C is for the server, which then stops the containers itself.
-        start_new_session=True,
-    )
+    path = program()
+    try:
+        return await asyncio.create_subprocess_exec(
+            path,
+            *arguments,
+            stdin=stdin,
+            stdout=PIPE,
+            stderr=PIPE,
+            env=_environment(os.environ),
+            # Podman refuses to start in a directory that it can't read.
+            cwd="/",
+            # Ctrl+C is for the server, which then stops the containers itself.
+            start_new_session=True,
+        )
+    except OSError as error:
+        # Such as when there is too little memory, or too many files are open.
+        raise FunctionsUnavailable(f"Podman could not be started: {error}") from error
 
 
 def _environment(own: Mapping[str, str]) -> dict[str, str]:

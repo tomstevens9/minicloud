@@ -1,6 +1,6 @@
 # Mini cloud
 
-AWS-compatible object storage and functions, with users and permissions, that run on one Linux machine. You use it with AWS's own tools, such as `boto3`, pointed at your own server. Triggers, schedules and a web console are planned: see [SPEC.md](SPEC.md) for the scope and [PROGRESS.md](PROGRESS.md) for what works today.
+AWS-compatible object storage and functions, with users and permissions, that run on one Linux machine. You use it with AWS's own tools, such as `boto3`, pointed at your own server. New objects can trigger functions. Schedules and a web console are planned: see [SPEC.md](SPEC.md) for the scope and [PROGRESS.md](PROGRESS.md) for what works today.
 
 It is still being built, and must not be exposed to the internet. To run it as a service, back it up and upgrade it, follow the [operations guide](docs/operations.md).
 
@@ -176,17 +176,105 @@ It prints `1`.
 - Someone who may create functions also needs `iam:PassRole` for the function's role. Someone who may update a function's code can do whatever its role allows.
 - Environment variables are stored unencrypted, like access keys, and anyone who may use `lambda:GetFunction` can read them.
 
+### Triggers
+
+A bucket can run a function for every new object. AWS calls this event notifications. This makes a copy of everything uploaded to `photos` in a second bucket. Save it as `trigger.py`, and run it like `example.py`:
+
+```python
+import io
+import json
+import os
+import zipfile
+
+import boto3
+
+settings = {
+    "endpoint_url": "http://127.0.0.1:9000",
+    "region_name": "home-1",
+    "aws_access_key_id": os.environ["MINICLOUD_ADMIN_ACCESS_KEY_ID"],
+    "aws_secret_access_key": os.environ["MINICLOUD_ADMIN_SECRET_ACCESS_KEY"],
+}
+s3 = boto3.client("s3", **settings)
+iam = boto3.client("iam", **settings)
+functions = boto3.client("lambda", **settings)
+
+s3.create_bucket(Bucket="copies")
+trust = {
+    "Effect": "Allow",
+    "Principal": {"Service": "lambda.amazonaws.com"},
+    "Action": "sts:AssumeRole",
+}
+allow = [
+    {"Effect": "Allow", "Action": "s3:GetObject", "Resource": "arn:aws:s3:::photos/*"},
+    {"Effect": "Allow", "Action": "s3:PutObject", "Resource": "arn:aws:s3:::copies/*"},
+]
+role = iam.create_role(
+    RoleName="copy-photos",
+    AssumeRolePolicyDocument=json.dumps({"Version": "2012-10-17", "Statement": [trust]}),
+)
+iam.put_role_policy(
+    RoleName="copy-photos",
+    PolicyName="copy",
+    PolicyDocument=json.dumps({"Version": "2012-10-17", "Statement": allow}),
+)
+
+code = """
+from urllib.parse import unquote_plus
+import boto3
+
+def handler(event, context):
+    s3 = boto3.client("s3")
+    for record in event["Records"]:
+        bucket = record["s3"]["bucket"]["name"]
+        key = unquote_plus(record["s3"]["object"]["key"])
+        body = s3.get_object(Bucket=bucket, Key=key)["Body"].read()
+        s3.put_object(Bucket="copies", Key=key, Body=body)
+"""
+buffer = io.BytesIO()
+with zipfile.ZipFile(buffer, "w") as archive:
+    archive.writestr("main.py", code)
+function = functions.create_function(
+    FunctionName="copy-photos",
+    Runtime="python3.14",
+    Role=role["Role"]["Arn"],
+    Handler="main.handler",
+    Timeout=30,
+    Code={"ZipFile": buffer.getvalue()},
+)
+trigger = {"LambdaFunctionArn": function["FunctionArn"], "Events": ["s3:ObjectCreated:*"]}
+s3.put_bucket_notification_configuration(
+    Bucket="photos", NotificationConfiguration={"LambdaFunctionConfigurations": [trigger]}
+)
+
+s3.put_object(Bucket="photos", Key="new photo.txt", Body=b"hello")
+s3.get_waiter("object_exists").wait(Bucket="copies", Key="new photo.txt")
+print(s3.get_object(Bucket="copies", Key="new photo.txt")["Body"].read().decode())
+```
+
+It prints `hello`, a few seconds later.
+
+- The upload doesn't wait for the function. The event is stored together with the object, so it isn't lost if the server stops.
+- **The function may run more than once for the same object**, for example after a crash, and events can arrive in any order. As in AWS, write functions so that this does no harm.
+- **Don't let a function write to the bucket that triggers it**, unless a filter leaves out what it writes. Otherwise it triggers itself for ever.
+- To choose objects by key, add `"Filter": {"Key": {"FilterRules": [{"Name": "prefix", "Value": "images/"}]}}` to the trigger, or a rule named `suffix`, or both. As in AWS, the values and the keys in events are URL-encoded, with `+` for a space, and two triggers of a bucket can't match the same key.
+- If the function fails, it is tried again after one minute, and then after two more. After three failures the event is kept, but not tried again. This prints those events, each with the error and the end of the function's log:
+
+```bash
+uv run python -m minicloud failed-events --data-dir data
+```
+
 ### Limitations
 
 Know these before you rely on functions. "Differences from AWS" in [SPEC.md](SPEC.md) has the full list of where they differ from Lambda.
 
-- **No limit on how many run at once.** Each may use its whole `MemorySize`, so many invocations together can use up the machine's memory. Give `lambda:InvokeFunction` only to those you trust with that.
+- **Ten run at once,** unless you set `--max-functions`. Each may use its whole `MemorySize`, so make sure that the machine has enough memory for that many. Above the limit, Invoke returns `TooManyRequestsException`, and events wait their turn. Many waiting events can keep Invoke from getting a turn.
+- **Failed events are kept for ever.** There is no way yet to try them again or remove them.
 - **Slow imports always fail.** A function's modules must be imported within 10 seconds, and a longer `Timeout` doesn't help. AWS would try again.
 - **At most one CPU, and 256 processes and threads,** whatever the function's memory.
 - **Logs aren't kept.** Only the last 4 KB can be had, with the response.
 - **Only `python3.14`, with the code in the request.** There are no layers, versions or asynchronous invocations. To change a setting, delete the function and create it again.
 - **Zip files** can't contain symbolic links, and must be stored or compressed with deflate, as nearly all are.
-- **Stopping the server** gives running functions about 5 seconds to finish. After that they are stopped, and nothing runs them again.
+- **Stopping the server** gives functions that were invoked about 5 seconds to finish. After that they are stopped, and nothing runs them again. Those running for an event are stopped at once, and run again when the server starts.
 - **Uploads use memory before they are checked.** Someone who knows the ID of an access key, even without its secret, can make the server hold about 70 MB for each connection. This is one more reason not to expose the port to the internet.
 - **Tried on few systems:** Ubuntu 26.04 with Podman 5.7, and Debian 13 with Podman 5.4. Podman 4, which Ubuntu 24.04 has, and SELinux, which Fedora uses, are untested.
 - **Not compared with a real AWS account.** Some error codes are a best guess, because AWS's documentation doesn't give them.
@@ -200,6 +288,8 @@ Know these before you rely on functions. "Differences from AWS" in [SPEC.md](SPE
 | `--port` | `9000` | Port for AWS requests |
 | `--management-port` | `9001` | Port for the health check, `GET /health` |
 | `--min-free-mib` | `1024` | Uploads that would leave less than this many MiB of the disk free are refused, with a 507 `InsufficientStorage` error |
+| `--max-functions` | `10` | How many functions may run at once |
+| `--retry-delay` | `60` | Seconds to wait after a function first fails to handle an event. The second wait is twice as long |
 | `MINICLOUD_ADMIN_ACCESS_KEY_ID` | Required | The admin's access key |
 | `MINICLOUD_ADMIN_SECRET_ACCESS_KEY` | Required | The admin's secret |
 | `MINICLOUD_REGION` | `home-1` | The region that clients must use |
@@ -222,6 +312,7 @@ S3, IAM and Lambda are supported so far. Anything not listed here returns an err
 | HeadObject, DeleteObject, DeleteObjects | |
 | ListObjectsV2, ListObjects | With prefix, delimiter and pagination |
 | CreateMultipartUpload, UploadPart, ListParts, CompleteMultipartUpload, AbortMultipartUpload | `upload_file` and `download_file` use these for large files |
+| PutBucketNotificationConfiguration, GetBucketNotificationConfiguration | Only functions, and only for `s3:ObjectCreated:*`. With prefix and suffix filters. Up to 100 for each bucket |
 | ListMultipartUploads | With prefix and pagination, but not delimiter |
 
 CRC32 is the only additional checksum supported, and it is what `boto3` sends by default. "Differences from AWS" in [SPEC.md](SPEC.md#differences-from-aws) lists where the behaviour is deliberately different.

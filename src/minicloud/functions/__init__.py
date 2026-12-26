@@ -9,6 +9,7 @@ from minicloud.functions.errors import (
     InvalidSetting,
     NoSpaceForCode,
     RoleNotUsable,
+    TooManyInvocations,
 )
 from minicloud.functions.image import build_image
 from minicloud.functions.models import Function, Outcome, Page, Settings
@@ -32,6 +33,7 @@ __all__ = [
     "Page",
     "RoleNotUsable",
     "Settings",
+    "TooManyInvocations",
     "build_image",
     "check_name",
     "snapshot",

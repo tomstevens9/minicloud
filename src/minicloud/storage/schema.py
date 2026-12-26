@@ -91,4 +91,37 @@ STEPS = [
     # Milestone 5 added the functions component. A server from milestone 4 would leave functions out
     # of its backups without saying so, so it must refuse the data.
     "",
+    # Milestone 6: new objects can trigger functions.
+    """
+    -- The filters are URL-encoded, as they were given. NULL means that there was none.
+    CREATE TABLE notifications (
+        bucket TEXT NOT NULL REFERENCES buckets (name) ON DELETE CASCADE,
+        position INTEGER NOT NULL,
+        id TEXT NOT NULL,
+        function TEXT NOT NULL,
+        prefix TEXT,
+        suffix TEXT,
+        PRIMARY KEY (bucket, position),
+        UNIQUE (bucket, id)
+    ) STRICT;
+
+    -- What has happened, until the events component has a copy. The numbers are never used again,
+    -- so that a later event for a key always has a greater one.
+    CREATE TABLE events (
+        number INTEGER PRIMARY KEY AUTOINCREMENT,
+        id TEXT NOT NULL UNIQUE,
+        function TEXT NOT NULL,
+        notification TEXT NOT NULL,
+        bucket TEXT NOT NULL,
+        key BLOB NOT NULL,
+        size INTEGER NOT NULL,
+        etag TEXT NOT NULL,
+        upload TEXT,
+        principal TEXT NOT NULL,
+        address TEXT NOT NULL,
+        request TEXT NOT NULL,
+        -- In milliseconds
+        happened_at INTEGER NOT NULL
+    ) STRICT;
+    """,
 ]

@@ -4,6 +4,7 @@ The server is launched the way a user would launch it, so this file defines the 
 the implementation has to provide:
 
     python -m minicloud --data-dir DIR --port PORT --management-port PORT [--min-free-mib MIB]
+        [--max-functions COUNT] [--retry-delay SECONDS]
 
 The admin key comes from MINICLOUD_ADMIN_ACCESS_KEY_ID and MINICLOUD_ADMIN_SECRET_ACCESS_KEY.
 Environment variables keep the secret out of the process list. MINICLOUD_REGION optionally
@@ -15,6 +16,12 @@ Functions also need Podman, and an image that this command builds once for each 
 
 Every container that runs a function has the label `minicloud.function`, set to the function's
 name. The tests use it to check that none are left behind.
+
+Events that have failed for the last time are kept. This command lists them, whether or not a
+server is running, as one JSON object on each line with at least `function`, `attempts` and
+`event`, which is what the function was given:
+
+    python -m minicloud failed-events --data-dir DIR
 """
 
 from __future__ import annotations
@@ -38,6 +45,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from types import MappingProxyType
 from typing import Any
+from urllib.parse import unquote_plus
 
 import boto3
 import pytest
@@ -88,6 +96,28 @@ import waiting
 def handler(event, context):
     waiting.wait(event)
     return "finished"
+"""
+
+# A function for events calls record() to tell the test what it was given. It returns how many
+# invocations have been recorded in the bucket, including this one.
+RECORDING_MODULE = """
+import json, os, time, uuid
+import boto3
+
+def record(event, note=None):
+    s3 = boto3.client("s3")
+    now = time.time()
+    body = json.dumps({"event": event, "time": now, "note": note})
+    # The keys sort by time.
+    key = f"records/{now:020.6f}-{uuid.uuid4().hex}"
+    s3.put_object(Bucket=os.environ["RECORDS"], Key=key, Body=body)
+    return s3.list_objects_v2(Bucket=os.environ["RECORDS"], Prefix="records/")["KeyCount"]
+"""
+RECORDING = """
+import recording
+
+def handler(event, context):
+    recording.record(event)
 """
 
 START_TIMEOUT_SECONDS = 15
@@ -197,6 +227,65 @@ class Server:
         settings = {"Timeout": 40, **settings}
         return self.deploy(source, access, files={"waiting.py": WAITING_MODULE}, **settings)
 
+    def deploy_recording(self, records: str, source: str = RECORDING, **settings: Any) -> Function:
+        """A function that stores every event it is given in the bucket `records`."""
+        statements: list[Mapping[str, object]] = [
+            {
+                "Effect": "Allow",
+                "Action": ["s3:GetObject", "s3:PutObject"],
+                "Resource": f"arn:aws:s3:::{records}/*",
+            },
+            {
+                "Effect": "Allow",
+                "Action": "s3:ListBucket",
+                "Resource": f"arn:aws:s3:::{records}",
+            },
+        ]
+        settings = {
+            "Timeout": 40,
+            "Environment": {"Variables": {"RECORDS": records}},
+            **settings,
+        }
+        return self.deploy(
+            source, *statements, files={"recording.py": RECORDING_MODULE}, **settings
+        )
+
+    def notify(self, bucket: str, function: Function, **filters: str) -> None:
+        """Make every new object in the bucket trigger the function, and nothing else.
+
+        `filters` may have a `prefix` and a `suffix`, which must be URL-encoded.
+        """
+        rules = [{"Name": name, "Value": value} for name, value in filters.items()]
+        configuration: Any = {
+            "LambdaFunctionArn": function_arn(function.name),
+            "Events": ["s3:ObjectCreated:*"],
+        }
+        if rules:
+            configuration["Filter"] = {"Key": {"FilterRules": rules}}
+        self.client().put_bucket_notification_configuration(
+            Bucket=bucket,
+            NotificationConfiguration={"LambdaFunctionConfigurations": [configuration]},
+        )
+
+    def records(self, bucket: str) -> list[Record]:
+        """What functions from deploy_recording() have stored, oldest first."""
+        s3 = self.client()
+        listing = s3.list_objects_v2(Bucket=bucket, Prefix="records/")
+        found = []
+        for entry in listing.get("Contents", []):
+            stored = json.loads(s3.get_object(Bucket=bucket, Key=entry["Key"])["Body"].read())
+            found.append(Record(stored["event"], stored["time"], stored["note"]))
+        return found
+
+    def wait_for_records(self, bucket: str, count: int, within_seconds: float = 30) -> list[Record]:
+        """Wait until there are at least `count`. There may be more, as an event can be repeated."""
+        deadline = time.monotonic() + within_seconds
+        while len(found := self.records(bucket)) < count:
+            if time.monotonic() > deadline:
+                pytest.fail(f"{len(found)} of {count} invocations in {within_seconds} seconds")
+            time.sleep(0.1)
+        return found
+
     def create_user(self, name: str | None = None) -> User:
         """A new user with one access key and no permissions."""
         admin = self.iam()
@@ -240,6 +329,22 @@ class User:
         self.server.iam().put_user_policy(
             UserName=self.name, PolicyName=name, PolicyDocument=json.dumps(document)
         )
+
+
+@dataclass(frozen=True)
+class Record:
+    """One invocation of a function from Server.deploy_recording()."""
+
+    event: Any
+    time: float
+    """When the function was running, in seconds since 1970."""
+    note: Any
+
+    @property
+    def key(self) -> str:
+        """The key of the object that the event is about."""
+        [entry] = self.event["Records"]
+        return unquote_plus(entry["s3"]["object"]["key"])
 
 
 @dataclass(frozen=True)
@@ -337,19 +442,56 @@ class Installation:
     log_path: Path
 
     def run(
-        self, *, region: str | None = None, min_free_mib: int | None = None
+        self,
+        *,
+        region: str | None = None,
+        min_free_mib: int | None = None,
+        max_functions: int | None = None,
+        retry_delay: int | None = None,
     ) -> AbstractContextManager[Server]:
         """Start a server on this data directory, and stop it when the block ends.
 
-        It refuses uploads that would leave less than `min_free_mib` free on the disk.
+        It refuses uploads that would leave less than `min_free_mib` free on the disk, and runs up
+        to `max_functions` functions at once. The second attempt to deliver an event comes
+        `retry_delay` seconds after the first fails, and the third after twice as long again.
         """
         settings = {} if region is None else {"MINICLOUD_REGION": region}
-        arguments = [] if min_free_mib is None else ["--min-free-mib", str(min_free_mib)]
+        options = {
+            "--min-free-mib": min_free_mib,
+            "--max-functions": max_functions,
+            "--retry-delay": retry_delay,
+        }
+        arguments = []
+        for name, value in options.items():
+            if value is not None:
+                arguments += [name, str(value)]
         return _run_server(self.data_dir, self.log_path, settings, arguments)
+
+    def failed_events(self) -> list[Any]:
+        """The events that have failed for the last time."""
+        command = [sys.executable, "-m", "minicloud", "failed-events"]
+        result = subprocess.run(
+            [*command, "--data-dir", str(self.data_dir)], capture_output=True, text=True
+        )
+        assert result.returncode == 0, result.stderr
+        return [json.loads(line) for line in result.stdout.splitlines()]
+
+    def wait_for_failed_event(self, within_seconds: float = 30) -> Any:
+        """Wait until an event has failed for the last time. There must be only one."""
+        deadline = time.monotonic() + within_seconds
+        while not (found := self.failed_events()):
+            assert time.monotonic() < deadline, "no event was marked failed"
+            time.sleep(0.2)
+        [event] = found
+        return event
 
 
 def role_arn(name: str) -> str:
     return f"arn:aws:iam::000000000000:role/{name}"
+
+
+def function_arn(name: str) -> str:
+    return f"arn:aws:lambda:{REGION}:000000000000:function:{name}"
 
 
 def zip_files(files: Mapping[str, str | bytes]) -> bytes:
