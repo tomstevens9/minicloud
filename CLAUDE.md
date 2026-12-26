@@ -2,7 +2,7 @@
 
 AWS-compatible object storage, identity and functions in Python. `SPEC.md` defines the scope and milestones. Read the current milestone before starting work. `PROGRESS.md` says where the work stands and what comes next. Read it first, and update it when a milestone, the next step or a known gap changes.
 
-**Current milestone: 6, events**
+**Current milestone: 7, schedules**
 
 ## Commands
 

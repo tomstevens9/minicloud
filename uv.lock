@@ -120,6 +120,9 @@ lambda = [
 s3 = [
     { name = "mypy-boto3-s3" },
 ]
+scheduler = [
+    { name = "mypy-boto3-scheduler" },
+]
 
 [[package]]
 name = "botocore"
@@ -314,7 +317,7 @@ dependencies = [
 [package.dev-dependencies]
 dev = [
     { name = "boto3" },
-    { name = "boto3-stubs", extra = ["iam", "lambda", "s3"] },
+    { name = "boto3-stubs", extra = ["iam", "lambda", "s3", "scheduler"] },
     { name = "mypy" },
     { name = "pytest" },
     { name = "pytest-timeout" },
@@ -332,7 +335,7 @@ requires-dist = [
 [package.metadata.requires-dev]
 dev = [
     { name = "boto3" },
-    { name = "boto3-stubs", extras = ["iam", "lambda", "s3"] },
+    { name = "boto3-stubs", extras = ["iam", "lambda", "s3", "scheduler"] },
     { name = "mypy" },
     { name = "pytest" },
     { name = "pytest-timeout" },
@@ -420,6 +423,15 @@ source = { registry = "https://pypi.org/simple" }
 sdist = { url = "https://files.pythonhosted.org/packages/21/3c/640344406c49b13fc17ab8945003f18947c252cda963f0db82cae3790b01/mypy_boto3_s3-1.45.0.tar.gz", hash = "sha256:6b9ec1ff8937e309160d4713094aad2a3d6e38363eaae709186ca36a14fbe7ec", size = 80654, upload-time = "2026-12-14T22:08:23.731Z" }
 wheels = [
     { url = "https://files.pythonhosted.org/packages/e5/e9/70c0738f0048a3e0afe6011b6c6d7354a8519beda416ca7c54938c46533a/mypy_boto3_s3-1.45.0-py3-none-any.whl", hash = "sha256:56ba87927cb8b516abdd7bd39e508c67d0bd20cafbf231c70e826f4b3777380c", size = 88177, upload-time = "2026-12-14T22:08:22.437Z" },
+]
+
+[[package]]
+name = "mypy-boto3-scheduler"
+version = "1.45.0"
+source = { registry = "https://pypi.org/simple" }
+sdist = { url = "https://files.pythonhosted.org/packages/ea/10/56ad8a40d8720a9a3785cdf6c24d31b0d3d0894ee904067716390a66a6a4/mypy_boto3_scheduler-1.45.0.tar.gz", hash = "sha256:0c7511ac23aa9979cc0404912d2fc09157842334da426d89ff118c06014392d2", size = 18986, upload-time = "2026-12-14T22:08:45.305Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/a1/f7/43fa1925e1391f601e029603422ba67fe52eb67cc89dda76c4c7bbf47b0b/mypy_boto3_scheduler-1.45.0-py3-none-any.whl", hash = "sha256:e350beb56932c20c343ba538f64a9c4fdf5c7ca549c30b047f93fa2269e34e79", size = 25400, upload-time = "2026-12-14T22:08:44.35Z" },
 ]
 
 [[package]]

@@ -21,7 +21,7 @@ from minicloud.identity.errors import (
     InvalidInput,
     LimitExceeded,
 )
-from minicloud.identity.models import ACCOUNT, AccessKey, AccessKeyInfo, Entity, Kind, Page
+from minicloud.identity.models import ACCOUNT, AccessKey, AccessKeyInfo, Entity, Kind, Page, Service
 from minicloud.identity.snapshot import DATABASE
 
 # https://docs.aws.amazon.com/IAM/latest/UserGuide/reference_iam-quotas.html
@@ -89,8 +89,7 @@ class Identity:
             parameter = caller.id
         with self._database.transaction() as database:
             rows = database.execute(query, (parameter,)).fetchall()
-        statements = [statement for (document,) in rows for statement in _parse_policy(document)]
-        return policy.is_allowed(statements, action, resource)
+        return _allows(rows, action, resource)
 
     def principal_id(self, caller: AccessKey) -> str:
         """The unique ID of the user or role that a key belongs to. The admin has the account's."""
@@ -109,8 +108,8 @@ class Identity:
     # Temporary keys
 
     def start_session(self, role: str) -> AccessKey:
-        """A key that may do what the role may, until the session ends."""
-        entity = self.get_entity(Kind.ROLE, role)
+        """A key for a function that may do what the role may, until the session ends."""
+        entity = self.get_role_for(Service.LAMBDA, role)
         # AWS's temporary keys start with this too.
         key = AccessKey(_new_id("ASIA"), secrets.token_urlsafe(30), token=secrets.token_urlsafe(60))
         self._sessions[key.id] = (key, entity.id)
@@ -119,6 +118,27 @@ class Identity:
     def end_session(self, key: AccessKey) -> None:
         self._sessions.pop(key.id, None)
 
+    # Roles that a service uses
+
+    def get_role_for(self, service: Service, name: str) -> Entity:
+        """Raises EntityNotFound for a role that doesn't trust the service, too."""
+        role = self.get_entity(Kind.ROLE, name)
+        if service not in policy.parse_trust_policy(role.trust_policy or ""):
+            raise EntityNotFound(f"There is no role with that name that trusts {service}.")
+        return role
+
+    def role_allows(self, name: str, service: Service, action: str, resource: str) -> bool:
+        """Whether a service may use a role to perform an action on an ARN."""
+        try:
+            role = self.get_role_for(service, name)
+        except EntityNotFound:
+            return False
+        with self._database.transaction() as database:
+            rows = database.execute(
+                "SELECT document FROM policies WHERE entity = ?", (role.id,)
+            ).fetchall()
+        return _allows(rows, action, resource)
+
     # Users and roles
 
     def create_user(self, name: str) -> Entity:
@@ -126,7 +146,7 @@ class Identity:
 
     def create_role(self, name: str, trust_policy: str) -> Entity:
         _check_document(trust_policy)
-        policy.check_trust_policy(trust_policy)
+        policy.parse_trust_policy(trust_policy)
         if _size(trust_policy) > _MAX_TRUST_POLICY:
             raise LimitExceeded(f"A trust policy may have {_MAX_TRUST_POLICY} characters.")
         return self._create(Kind.ROLE, name, trust_policy)
@@ -259,6 +279,12 @@ class Identity:
             )
             if not deleted.rowcount:
                 raise EntityNotFound(f"The {kind} has no policy with that name.")
+
+
+def _allows(rows: list[tuple[str]], action: str, resource: str) -> bool:
+    """What policies decide together. Each row has the document of one."""
+    statements = [statement for (document,) in rows for statement in _parse_policy(document)]
+    return policy.is_allowed(statements, action, resource)
 
 
 def _find(database: sqlite3.Connection, kind: Kind, name: str) -> Entity:

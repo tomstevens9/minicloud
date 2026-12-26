@@ -129,7 +129,9 @@ class Functions:
                     self._identity.start_session, function.settings.role
                 )
             except EntityNotFound:
-                raise RoleNotUsable("The function's role no longer exists.") from None
+                raise RoleNotUsable(
+                    "The function's role no longer exists, or doesn't trust Lambda."
+                ) from None
             try:
                 return await self._run(function, arn, directory, session, event, request_id)
             finally:

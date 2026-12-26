@@ -25,6 +25,7 @@ def snapshot(
     """
     copy = scratch / DATABASE
     copy_database(directory / DATABASE, copy)
+    # Runs of schedules have the number 0, so they are always kept.
     # Refuses data from a newer version, which may need more than this knows about.
     with closing(Database(copy, schema.STEPS)) as database, database.transaction() as rows:
         rows.execute("DELETE FROM events WHERE number > ?", (newest_event,))

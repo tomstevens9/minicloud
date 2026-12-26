@@ -31,7 +31,7 @@ This must pass from a clean checkout, and still pass after the server is restart
 - Components are separate Python packages, so they can be split out later.
 - A component calls another only through that component's public interface. It never reads another's tables or files.
 - The gateway authenticates every request and asks identity for a decision before calling a component. The console does the same for its own requests.
-- The gateway routes on the service name in the signature's credential scope: `s3`, `iam` or `lambda`.
+- The gateway routes on the service name in the signature's credential scope: `s3`, `iam`, `lambda` or `scheduler`.
 - Metadata lives in SQLite. Object data and function code live on the filesystem. Everything sits under one data directory.
 
 ## Requirements for every milestone
@@ -113,7 +113,9 @@ A plain copy of a running server's data directory is not a safe backup, because 
 
 ### 7. Schedules
 
-- Invoke a function at a fixed interval or at set times, through an AWS-compatible API.
+- Invoke a function at a fixed interval or at set times, through EventBridge Scheduler's API.
+- Create, get, list, update and delete schedules, with `rate`, `cron` and `at` expressions and time zones.
+- Each schedule has a role, which must allow it to invoke its function.
 - Scheduled invocations use the same queue, retries and failure handling as other events.
 
 **Done when:** a schedule created with `boto3` invokes its function on time, continues after a restart, and stops when deleted. What happens to runs missed while the server was down is documented and tested.
@@ -154,7 +156,7 @@ An unsupported operation or setting returns an error. It never silently succeeds
 - The configured admin is not an IAM user, and may do everything. IAM requests that leave out `UserName` mean the caller, so from the admin they get a `ValidationError`. AWS answers them for the account's root user.
 - Users and roles have no paths other than `/`, tags, permissions boundaries, descriptions or session durations. Access keys are always active. Asking for any of these returns `NotImplemented`, which is not an IAM error in AWS.
 - User, role and policy names must be given in the case they were created with. AWS doesn't say whether it finds them in another case.
-- A role can be trusted only by `lambda.amazonaws.com`, because nothing else can use one. Any other trust policy is refused as malformed.
+- A role can be trusted only by `lambda.amazonaws.com` and `scheduler.amazonaws.com`, because nothing else can use one. Any other trust policy is refused as malformed.
 - Valid policies that use `Condition`, `NotAction`, `NotResource` or a policy variable, such as `${aws:username}`, are refused as malformed.
 - A wildcard in a policy's ARN never matches past a colon, except in the last part of the ARN. AWS says that one at the end of any part can. That would let a key in one bucket be named so that it matches a policy meant for another.
 - Functions run only on `python3.14`, and their code must be in the request rather than in S3. GetFunction doesn't return a link to download it.
@@ -172,6 +174,11 @@ An unsupported operation or setting returns an error. It never silently succeeds
 - An event waits for as long as it takes. AWS drops events that have waited for hours.
 - When many functions are running, waiting events can keep Invoke from getting a turn. AWS doesn't say how it chooses.
 - An asynchronous event that fails for the last time is kept. AWS drops it unless the function has somewhere to send it.
+- Schedules can invoke only functions. Other targets, start and end dates, flexible time windows, retry policies, dead-letter queues, encryption keys, tags and schedule groups return `NotImplemented`, which is not a Scheduler error in AWS. The group `default` is the only one.
+- A scheduled run gets the same three attempts as any other event. AWS lets each schedule set its own number, up to 185.
+- A scheduled run that fails for the last time is kept, like any other event. AWS sends it to the schedule's dead-letter queue, if it has one.
+- `cron` expressions can't have ranges that wrap around, such as `FRI-MON`, or `LW`. AWS doesn't say whether it accepts them.
+- After the server has been down, a schedule that missed any runs makes up for them with one. See "Decisions made".
 - IAM requests must be a POST with the parameters in the body. AWS also accepts them in the URL.
 
 ## Facts to build on
@@ -218,11 +225,17 @@ Signature Version 4 needs the original secret key, so access keys can't be store
 - **An attempt that fails because this machine can't run functions** doesn't count either, such as when Podman is missing or the disk is full. The event is tried again after the first delay, for as long as it takes. No other event starts a function for up to 5 seconds, so that a long queue doesn't keep the machine busy with attempts that can't succeed.
 - **Notification errors: `InvalidArgument`** for filters that overlap, a function that doesn't exist and an ID used twice. AWS says that these are refused, but not with which error. This has not been checked against real S3.
 - **Events cross from storage to the queue in two steps.** Storage records an event in the same transaction as the object. The events component copies it to its own database, and only then does storage forget it. That keeps each component's tables to itself, and a crash in between leaves the event in both, which its ID reveals. A backup copies storage first and then the queue, so that no event is lost. It leaves out events that are newer than its copy of storage, because their objects aren't in it.
+- **Schedules: EventBridge Scheduler, not EventBridge rules.** AWS calls scheduled rules "a legacy feature" and recommends Scheduler. It has time zones and one-time schedules, and one request creates a schedule. A rule needs a second request for its target, and a Lambda permission, which we don't have.
+- **Missed runs: one, as soon as the server is back.** AWS says nothing about this, because Scheduler isn't meant to be down. However many runs a schedule missed, it runs once, for the latest of them, and then continues at its usual times. Skipping them all could lose a nightly job because of a short restart. Running them all could start hundreds at once. `<aws.scheduler.scheduled-time>` in the input tells the function when the run was due. A one-time schedule that was missed runs late. A disabled schedule misses nothing.
+- **An `at` time that has already passed runs at once.** AWS says only that this "may" happen when a schedule is enabled again after its time.
+- **A schedule's role is checked at every run**, so that taking away a permission works immediately. A refusal counts as a failed attempt. A role that is missing or doesn't trust `scheduler.amazonaws.com` is refused with `ValidationException` when the schedule is stored, and a function's role must trust `lambda.amazonaws.com`. AWS doesn't document the first error, which has not been checked against real AWS.
+- **A schedule's function isn't checked** when the schedule is stored, because AWS doesn't mention such a check. If it doesn't exist, the runs end up among the failed events.
+- **A schedule and the queue share a database**, so that queuing a run and moving the schedule on to the next time are one transaction. A crash can't lose or repeat a run between the two.
+- **Time zones come from the machine's own database**, through Python's `zoneinfo`. This avoids a new dependency, but the machine needs its `tzdata` package.
 
 ## Decisions still open
 
 Record each one here, with the reason, when it's made.
 
-- Which AWS API to follow for schedules: EventBridge rules or EventBridge Scheduler (before milestone 7).
 - How to render HTML and test in a browser (before milestone 8). A template library would be a new runtime dependency.
 - Which tool builds the doc site (before milestone 8). It should be needed only for building, not at runtime.
