@@ -4,7 +4,7 @@ The server is launched the way a user would launch it, so this file defines the 
 the implementation has to provide:
 
     python -m minicloud --data-dir DIR --port PORT --management-port PORT [--min-free-mib MIB]
-        [--max-functions COUNT] [--retry-delay SECONDS]
+        [--max-functions COUNT] [--retry-delay SECONDS] [--docs-dir DIR]
 
 The admin key comes from MINICLOUD_ADMIN_ACCESS_KEY_ID and MINICLOUD_ADMIN_SECRET_ACCESS_KEY.
 Environment variables keep the secret out of the process list. MINICLOUD_REGION optionally
@@ -22,6 +22,31 @@ server is running, as one JSON object on each line with at least `function`, `at
 `event`, which is what the function was given:
 
     python -m minicloud failed-events --data-dir DIR
+
+The management port also serves the console, and the doc site if --docs-dir names a directory that
+`make docs` has built. Tests of the console use Chromium, in a container with the same version of
+Playwright as this environment. They find things as a person does, by their labels and roles, so
+these are part of the contract:
+
+    /console/                      The buckets, or the sign-in page
+    /console/buckets/              A link to each bucket
+    /console/buckets/NAME/         A table row for each folder and object, up to 100 on a page
+    /console/users/                A link to each user, and the same for /console/roles/
+    /console/users/NAME/           Access key IDs and policies. /console/roles/NAME/ is similar
+    /console/functions/            A link to each function
+    /console/functions/NAME/       Settings, and a table row for each recent invocation
+    /console/failed-events/        A table row for each event
+    /docs/                         The doc site
+
+- Signed out, every console page is the sign-in page: the fields "Access key ID" and "Secret access
+  key", and the button "Sign in".
+- Signed in, every page has the links "Buckets", "Users", "Roles", "Functions", "Failed events" and
+  "Documentation", and the button "Sign out". Its main heading says what it is about.
+- Lists that don't fit on one page have the link "Next page".
+- A page about something that went wrong has an element with the role "alert".
+- A bucket's page has the file input "File" and the button "Upload".
+- The rows of objects and failed events have the button "Delete". It leads to a page with the
+  button "Delete" and the link "Cancel". Rows of failed events also have the button "Retry".
 """
 
 from __future__ import annotations
@@ -30,22 +55,25 @@ import base64
 import io
 import json
 import os
+import secrets
 import shutil
 import signal
 import socket
 import subprocess
 import sys
+import tempfile
 import time
 import uuid
 import zipfile
-from collections.abc import Iterator, Mapping, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from concurrent.futures import Future, ThreadPoolExecutor
 from contextlib import AbstractContextManager, contextmanager
 from dataclasses import dataclass
+from importlib.metadata import version
 from pathlib import Path
 from types import MappingProxyType
 from typing import Any
-from urllib.parse import unquote_plus
+from urllib.parse import quote, unquote_plus
 
 import boto3
 import pytest
@@ -54,6 +82,7 @@ from mypy_boto3_iam import IAMClient
 from mypy_boto3_lambda import LambdaClient
 from mypy_boto3_s3 import S3Client
 from mypy_boto3_scheduler import EventBridgeSchedulerClient
+from playwright.sync_api import Browser, Locator, Page, Response, expect, sync_playwright
 
 HOST = "127.0.0.1"
 # The server's default region. See "Decisions made" in SPEC.md.
@@ -130,6 +159,14 @@ import recording
 
 def handler(event, context):
     recording.record(event)
+"""
+
+BROWSER_CONTAINERFILE = f"""
+FROM docker.io/library/python:3.14-slim-trixie
+RUN apt-get update && apt-get install -y --no-install-recommends libatomic1 \\
+    && pip install --no-cache-dir playwright=={version("playwright")} \\
+    && playwright install --with-deps --only-shell chromium \\
+    && rm -rf /var/lib/apt/lists/*
 """
 
 START_TIMEOUT_SECONDS = 15
@@ -505,6 +542,78 @@ class Invocation:
 
 
 @dataclass(frozen=True)
+class Console:
+    """The console in a browser of its own, which shares no cookies with any other."""
+
+    server: Server
+    page: Page
+
+    def open(self, *path: str) -> Response:
+        """Go to a page of the console, such as `open("buckets", name)`."""
+        parts = "".join(f"{quote(part, safe='')}/" for part in path)
+        response = self.page.goto(f"{self.server.management_url}/console/{parts}")
+        assert response
+        return response
+
+    def sign_in(self, user: User | None = None) -> None:
+        """Sign in as the user, or as the admin."""
+        self.open()
+        self.submit_key(
+            user.access_key_id if user else ADMIN_ACCESS_KEY_ID,
+            user.secret_access_key if user else ADMIN_SECRET_ACCESS_KEY,
+        )
+        expect(self.page.get_by_role("button", name="Sign out")).to_be_visible()
+
+    def submit_key(self, access_key_id: str, secret_access_key: str) -> None:
+        """Fill in the sign-in page, whether or not that will work."""
+        self.page.get_by_label("Access key ID").fill(access_key_id)
+        self.page.get_by_label("Secret access key").fill(secret_access_key)
+        self.page.get_by_role("button", name="Sign in").click()
+
+    def expect_signed_out(self) -> None:
+        expect(self.page.get_by_role("button", name="Sign in")).to_be_visible()
+        expect(self.page.get_by_role("button", name="Sign out")).to_have_count(0)
+
+    def expect_refusal(self, action: str) -> None:
+        """The page says that the person needs permission for the action."""
+        expect(self.page.get_by_role("alert")).to_contain_text(action)
+
+    def link(self, name: str) -> Locator:
+        return self.page.get_by_role("link", name=name, exact=True)
+
+    def button(self, name: str) -> Locator:
+        return self.page.get_by_role("button", name=name, exact=True)
+
+    def row(self, text: str) -> Locator:
+        """The table row that has this text, which may be only part of it."""
+        return self.page.get_by_role("row").filter(has_text=text)
+
+    def delete(self, text: str) -> None:
+        """Delete what is in the row with this text, and confirm it."""
+        self.row(text).get_by_role("button", name="Delete").click()
+        # The page that asks has only this one.
+        expect(self.link("Cancel")).to_be_visible()
+        self.button("Delete").click()
+
+    def upload(self, name: str, body: bytes, content_type: str = "text/plain") -> None:
+        """Upload a file to the bucket or folder that the page shows."""
+        self.page.get_by_label("File", exact=True).set_input_files(
+            {"name": name, "mimeType": content_type, "buffer": body}
+        )
+        self.button("Upload").click()
+
+    def download(self, name: str) -> bytes:
+        """What the browser saves after a click on the object's link."""
+        with self.page.expect_download() as caught:
+            self.link(name).click()
+        with tempfile.TemporaryDirectory() as folder:
+            # The browser runs in a container, so its own copy can't be read directly.
+            path = Path(folder) / "download"
+            caught.value.save_as(path)
+            return path.read_bytes()
+
+
+@dataclass(frozen=True)
 class Installation:
     """A data directory that outlives the servers started on it."""
 
@@ -518,18 +627,21 @@ class Installation:
         min_free_mib: int | None = None,
         max_functions: int | None = None,
         retry_delay: int | None = None,
+        docs_dir: Path | None = None,
     ) -> AbstractContextManager[Server]:
         """Start a server on this data directory, and stop it when the block ends.
 
         It refuses uploads that would leave less than `min_free_mib` free on the disk, and runs up
         to `max_functions` functions at once. The second attempt to deliver an event comes
-        `retry_delay` seconds after the first fails, and the third after twice as long again.
+        `retry_delay` seconds after the first fails, and the third after twice as long again. The
+        doc site is in `docs_dir`.
         """
         settings = {} if region is None else {"MINICLOUD_REGION": region}
         options = {
             "--min-free-mib": min_free_mib,
             "--max-functions": max_functions,
             "--retry-delay": retry_delay,
+            "--docs-dir": docs_dir,
         }
         arguments = []
         for name, value in options.items():
@@ -747,3 +859,70 @@ def bucket(s3: S3Client, bucket_name: str) -> str:
     """The name of a new, empty bucket."""
     s3.create_bucket(Bucket=bucket_name)
     return bucket_name
+
+
+@pytest.fixture(scope="session")
+def browser_address() -> Iterator[str]:
+    """Where Playwright runs in a container. Building it the first time needs the internet."""
+    program = shutil.which("podman")
+    assert program, "these tests need Podman: https://podman.io/docs/installation"
+    image = f"localhost/minicloud-test-browser:{version('playwright')}"
+    built = subprocess.run(
+        [program, "build", "--tag", image, "-"],
+        input=BROWSER_CONTAINERFILE,
+        capture_output=True,
+        text=True,
+    )
+    assert built.returncode == 0, built.stdout + built.stderr
+    port, _ = _free_ports()
+    name = f"minicloud-test-browser-{uuid.uuid4().hex}"
+    # Anyone who knows the path can control the browser.
+    path = f"/{secrets.token_hex(16)}"
+    # It shares this machine's network, because the servers listen only on 127.0.0.1.
+    options = ["--detach", "--rm", "--init", "--network=host", "--shm-size=512m", "--name", name]
+    command = ["playwright", "run-server", "--host", HOST, "--port", str(port), "--path", path]
+    run_podman("run", *options, image, *command)
+    try:
+        deadline = time.monotonic() + 30
+        while "Listening on" not in run_podman("logs", name):
+            assert time.monotonic() < deadline, "the browser did not start"
+            time.sleep(0.1)
+        yield f"ws://{HOST}:{port}{path}"
+    finally:
+        run_podman("rm", "--force", "--time", "1", name)
+
+
+@pytest.fixture(scope="module")
+def browser(browser_address: str) -> Iterator[Browser]:
+    """Not shared by the whole run, because asyncio can't be used while Playwright is running."""
+    with sync_playwright() as playwright:
+        browser = playwright.chromium.connect(browser_address)
+        yield browser
+        browser.close()
+
+
+@pytest.fixture
+def open_console(browser: Browser) -> Iterator[Callable[..., Console]]:
+    """Opens the console of a server in a new browser, signed out.
+
+    The keyword arguments are for Playwright's new_context().
+    """
+    contexts = []
+
+    def open_console(server: Server, **options: Any) -> Console:
+        context = browser.new_context(**options)
+        context.set_default_timeout(10_000)
+        contexts.append(context)
+        return Console(server, context.new_page())
+
+    yield open_console
+    for context in contexts:
+        context.close()
+
+
+@pytest.fixture
+def console(open_console: Callable[..., Console], server: Server) -> Console:
+    """The console of the shared server, signed in as the admin."""
+    console = open_console(server)
+    console.sign_in()
+    return console

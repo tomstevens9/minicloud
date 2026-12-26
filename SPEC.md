@@ -127,7 +127,7 @@ The console is kept very simple: a few plain pages, not a copy of the AWS consol
 - Sign in with an access key. Every action is allowed or refused by the same policies as in the API.
 - Browse buckets, and upload, download and delete objects.
 - View users, roles and functions, and a function's recent logs.
-- View failed events and retry them.
+- View failed events, and retry or delete them.
 - HTML rendered on the server, with no JavaScript build step.
 - A static doc site, built from the Markdown docs by one command, served on the management port and linked from the console. It works without internet access.
 
@@ -233,9 +233,31 @@ Signature Version 4 needs the original secret key, so access keys can't be store
 - **A schedule and the queue share a database**, so that queuing a run and moving the schedule on to the next time are one transaction. A crash can't lose or repeat a run between the two.
 - **Time zones come from the machine's own database**, through Python's `zoneinfo`. This avoids a new dependency, but the machine needs its `tzdata` package.
 
-## Decisions still open
+- **HTML: Jinja2 templates.** It escapes every value by default. Names of objects and logs are untrusted, and with our own escaping one forgotten call would let them run scripts.
+- **Uploads in the console: an ordinary form, read with python-multipart.** The console then works without JavaScript. The file must be streamed into storage as it arrives, not first copied to a temporary file.
+- **Browser tests: Playwright, with Chromium in a Podman container.** The tests already need Podman, and nothing has to be installed as root. Both are needed only for development.
+- **Doc site: MkDocs 1.6, needed only for building.** Its strict mode fails on broken links. MkDocs 2 is an incompatible rewrite, so the version is limited to 1.x. The Markdown files stay ordinary Markdown, so that another tool could replace it.
 
-Record each one here, with the reason, when it's made.
+## Decisions proposed for milestone 8
 
-- How to render HTML and test in a browser (before milestone 8). A template library would be a new runtime dependency.
-- Which tool builds the doc site (before milestone 8). It should be needed only for building, not at runtime.
+The acceptance tests assume these. When a human has approved them, move them to "Decisions made".
+
+- **Addresses:** the console is at `/console/` and the doc site at `/docs/`, both on the management port. `/` remains a 404.
+- **The site is built by `make docs`** into `site/`, which git ignores. The server finds it with `--docs-dir DIR`. Without that option, `/docs/` is a 404. The operations guide builds the site as part of "Installing".
+- **Which Markdown files are in the site:** `README.md`, `SPEC.md`, `PROGRESS.md`, `CLAUDE.md` and everything in `docs/`. The README links to all of the others, and a link to a missing page fails the build.
+- **Sessions are kept in memory**, so restarting the server signs everyone out. The cookie holds only a random ID, and scripts and other sites can't use it. A session ends after 12 hours, when the person signs out, or as soon as its access key is deleted.
+- **Only long-term access keys can sign in**, which are the admin's and those of users. A function's temporary ones can't.
+- **The console needs the same permission as the API** for what a page shows or does, such as `s3:ListAllMyBuckets` for the list of buckets. Buttons are shown to everyone, and a refusal is a 403 page that names the missing action. If only part of a page is refused, the rest is shown.
+- **Logs and failed events have no API here**, so these use the actions of CloudWatch Logs. The log group of a function is `/aws/lambda/NAME`, as in AWS.
+
+  | To | Action | Resource |
+  |---|---|---|
+  | View a function's logs and its failed events | `logs:FilterLogEvents` | `arn:aws:logs:REGION:000000000000:log-group:/aws/lambda/NAME` |
+  | Retry a failed event | `lambda:InvokeFunction` | The function |
+  | Delete a failed event | `logs:DeleteLogStream` | `arn:aws:logs:REGION:000000000000:log-group:/aws/lambda/NAME:log-stream:EVENT-ID` |
+
+  The list of failed events leaves out those of functions whose logs the person may not view.
+- **Recent logs: the last 4 KB of each of a function's last 50 invocations**, whether they came from Invoke or an event. They are kept across restarts, and deleted with the function. More than 4 KB would need a different way to get logs out of a container.
+- **The value of an environment variable is never shown**, only its name, because it may be a secret.
+- **Retrying an event gives it three new attempts.** It leaves the list at once, and comes back if they all fail.
+- **Deleting an object or a failed event asks for confirmation** on a page of its own, because neither can be undone.

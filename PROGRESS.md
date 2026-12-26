@@ -13,16 +13,19 @@ history. Keep this file short: replace what is out of date, don't add a diary.
 | 4. Deployment | Done, reviewed and merged into `main` |
 | 5. Functions | Done, reviewed and merged into `main` |
 | 6. Events | Done, reviewed and merged into `main` |
-| 7. Schedules | Done on `milestone-7-schedules`, waiting for review and merge |
-| 8. Console and doc site | Not started |
+| 7. Schedules | Done, reviewed and merged into `main` |
+| 8. Console and doc site | Acceptance tests written on `milestone-8-console`, waiting for a human to review them |
 
 ## Next step
 
-1. Review and merge `milestone-7-schedules`. A human has approved its acceptance tests and the
-   decisions in them, but not yet the two later ones in `SPEC.md`: that a schedule's function isn't
-   checked, and that schedules share a database with the queue.
-2. On a new branch, change the current milestone in `CLAUDE.md` to 8. Make the two decisions that are
-   still open in `SPEC.md`, write the acceptance tests, and stop for a human to review them.
+1. Review the acceptance tests for milestone 8: `test_console*.py` and `test_doc_site.py`, the new
+   test at the end of `test_installation.py`, and the helpers in `conftest.py`. Also review the
+   decisions that `SPEC.md` marks as proposed.
+2. Once they are approved, implement the milestone until `make check` passes. Jinja2,
+   python-multipart, MkDocs and Playwright are approved. The first two aren't in `pyproject.toml`
+   yet, because nothing uses them.
+   The acceptance job on GitHub took 12 minutes before this milestone and may take 20. The new tests
+   add about 6, so split the job first.
 
 ## Known gaps
 
@@ -62,8 +65,9 @@ history. Keep this file short: replace what is out of date, don't add a diary.
 
 ## Working on this machine
 
-- The tests in `test_installation.py` and `test_function*.py` need Podman, and the internet at least
-  once.
+- The tests in `test_installation.py`, `test_function*.py` and `test_console*.py` need Podman, and the
+  internet at least once. Those of the console run Chromium in a container of about 1 GB, which the
+  first run builds in about a minute.
 - `uv` is in `~/.local/bin`, which may not be on the `PATH`. Without it, `make check` fails with a
   misleading "Formatting: run 'make fix'".
 - `/tmp` is a small RAM disk with a quota, so the 1 GB transfer test can fail with "Disk quota

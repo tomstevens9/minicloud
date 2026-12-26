@@ -13,11 +13,15 @@ dev = [
     "boto3",
     "boto3-stubs[iam,lambda,s3,scheduler]",
     "mypy",
+    "playwright>=1.66.1",
     "pytest",
     "pytest-timeout",
     "ruff",
     "vulture",
     "zizmor",
+]
+docs = [
+    "mkdocs>=1.6.1,<2",
 ]
 
 [build-system]

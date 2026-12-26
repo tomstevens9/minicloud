@@ -7,3 +7,4 @@ dist/
 /data/
 .env
 .claude/settings.local.json
+/site/
