@@ -17,6 +17,8 @@ Restart=always
 RestartSec=2
 # The server gives requests 5 seconds to finish.
 TimeoutStopSec=30
+# Tell only the server to stop. Otherwise, functions would be stopped before they could finish.
+KillMode=mixed
 
 # The only directories that the server may write to. The second has the images and containers of
 # functions, and is separate so that restoring a backup leaves it alone.

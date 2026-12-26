@@ -11,6 +11,7 @@ import shutil
 import stat
 import subprocess
 import time
+import tracemalloc
 import zipfile
 from collections.abc import Iterator
 from pathlib import Path
@@ -26,6 +27,7 @@ from minicloud.functions import (
     NoSpaceForCode,
     RoleNotUsable,
     Settings,
+    build_image,
 )
 from minicloud.identity import AccessKey, Identity, Kind
 
@@ -148,6 +150,29 @@ def test_code_with_wrong_contents_is_refused(functions: Functions) -> None:
         functions.create("name", SETTINGS, code.replace(b"original", b"modified"))
 
 
+@pytest.mark.parametrize("method", [zipfile.ZIP_BZIP2, zipfile.ZIP_LZMA])
+def test_code_cannot_use_up_the_memory(functions: Functions, method: int) -> None:
+    """Python limits how much it decompresses at once only for the usual method, and these zip
+    files say that they contain less than they do."""
+    buffer = io.BytesIO()
+    with zipfile.ZipFile(buffer, "w", method) as archive:
+        archive.writestr("main.py", bytes(64 * 1024 * 1024))
+    code = bytearray(buffer.getvalue())
+    for signature, size in ((b"PK\x03\x04", 22), (b"PK\x01\x02", 24)):
+        position = code.rindex(signature) + size
+        code[position : position + 4] = (1000).to_bytes(4, "little")
+
+    tracemalloc.start()
+    try:
+        with pytest.raises(InvalidSetting):
+            functions.create("name", SETTINGS, bytes(code))
+        _, peak = tracemalloc.get_traced_memory()
+    finally:
+        tracemalloc.stop()
+
+    assert peak < 16 * 1024 * 1024
+
+
 def test_code_with_too_many_files_is_refused(functions: Functions) -> None:
     code = make_zip(*((str(number), "") for number in range(50_001)))
 
@@ -231,6 +256,22 @@ def test_functions_do_not_run_without_limits(
     assert "recognisable" not in (tmp_path / "environment").read_text()
 
 
+@pytest.mark.parametrize("status", [125, 126, 127])
+def test_container_that_cannot_start_is_not_the_function_s_fault(
+    functions: Functions, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, status: int
+) -> None:
+    """Podman passes on some errors from the program that starts containers as 126 and 127."""
+    replace_podman(
+        monkeypatch,
+        tmp_path,
+        f"""[ "$1" = images ] && echo id || {{ echo 'no cpu controller' >&2; exit {status}; }}""",
+    )
+    functions.create("name", SETTINGS, make_zip(("main.py", "")))
+
+    with pytest.raises(FunctionsUnavailable, match="no cpu controller"):
+        invoke(functions)
+
+
 def test_missing_image_is_explained(
     functions: Functions, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
@@ -273,6 +314,35 @@ def test_code_is_let_go_and_credentials_end_after_a_failure(
     assert list((tmp_path / "functions" / "code").iterdir()) == []
 
 
+# The image
+
+
+def test_updating_the_image_removes_the_old_one(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Podman only takes away its name. One that is still used can go the next time."""
+    replace_podman(
+        monkeypatch,
+        tmp_path,
+        f"""
+echo "$@" >> {tmp_path}/commands
+case "$*" in
+  *dangling*label*) echo unused; echo used;;
+  *dangling*) echo unused; echo used; echo old-python; echo someone-else-s;;
+  *docker.io*) echo old-python;;
+  images*) [ -e {tmp_path}/committed ] && echo new || echo old;;
+  commit*) touch {tmp_path}/committed;;
+  rmi*used) [ "$2" = unused ] || exit 2;;
+esac""",
+    )
+
+    assert asyncio.run(build_image(update=True))
+
+    commands = (tmp_path / "commands").read_text().splitlines()
+    removed = {command.split()[-1] for command in commands if command.startswith("rmi ")}
+    assert removed == {"old", "unused", "used", "old-python"}
+
+
 # The script that prepares a machine
 
 
@@ -281,11 +351,19 @@ def test_code_is_let_go_and_credentials_end_after_a_failure(
     [
         (4_294_967_295, "", "minicloud:100000:65536"),
         (4_294_967_295, "tom:100000:65536\n", "tom:100000:65536\nminicloud:165536:65536"),
+        (4_294_967_295, "tom:100000:65536", "tom:100000:65536\nminicloud:165536:65536"),
         (4_294_967_295, "minicloud:5:5\n", "minicloud:5:5"),
         (65_537, "", "minicloud:20000:40000"),
         (65_537, "tom:20000:40000\n", None),
     ],
-    ids=["first", "after-another", "already-there", "container", "none-left"],
+    ids=[
+        "first",
+        "after-another",
+        "after-an-unfinished-line",
+        "already-there",
+        "container",
+        "none-left",
+    ],
 )
 def test_user_ids_are_free(
     tmp_path: Path, available: int, taken: str, expected: str | None

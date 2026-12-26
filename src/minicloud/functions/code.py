@@ -12,6 +12,7 @@ import logging
 import os
 import shutil
 import stat
+import struct
 import threading
 import uuid
 import zipfile
@@ -152,8 +153,16 @@ def _warn(error: Exception) -> None:
 def _damage_refused() -> Iterator[None]:
     try:
         yield
-    # The last two are for encryption, and for compression methods that Python doesn't have.
-    except (zipfile.BadZipFile, zlib.error, EOFError, RuntimeError) as error:
+    # RuntimeError is for encryption, and the last two for damage that zipfile doesn't expect, such
+    # as names that aren't valid UTF-8.
+    except (
+        zipfile.BadZipFile,
+        zlib.error,
+        EOFError,
+        RuntimeError,
+        ValueError,
+        struct.error,
+    ) as error:
         raise InvalidSetting(f"The code is not a valid zip file: {error}") from error
 
 
@@ -172,6 +181,12 @@ def _check(contents: bytes) -> int:
 
 
 def _check_entry(entry: zipfile.ZipInfo) -> None:
+    # With the others, Python decompresses a whole block at once, whatever size the entry claims to
+    # have. A few hundred bytes could fill the memory.
+    if entry.compress_type not in (zipfile.ZIP_STORED, zipfile.ZIP_DEFLATED):
+        raise InvalidSetting(
+            f"The code may be compressed only with the deflate method, unlike {entry.filename!a}."
+        )
     kind = stat.S_IFMT(entry.external_attr >> 16)
     if kind not in (0, stat.S_IFREG, stat.S_IFDIR):
         raise InvalidSetting(

@@ -163,9 +163,10 @@ An unsupported operation or setting returns an error. It never silently succeeds
 - A function may have 256 processes and threads. AWS allows 1,024.
 - Files in `/tmp` count towards a function's memory.
 - A function's credentials stop working when the invocation ends. In AWS they last for hours.
+- The environment variables `LAMBDA_RUNTIME_DIR` and `PYTHONPATH`, and those for X-Ray, are not set.
 - A function's log has no `START`, `END` and `REPORT` lines, and only its last 4 KB is returned. Nothing keeps the rest yet.
 - A function whose modules take more than 10 seconds to import fails. AWS tries again, with the function's own timeout.
-- A zip file may have 50,000 entries, which may only be files and directories, not symbolic links.
+- A zip file may have 50,000 entries, which may only be files and directories, not symbolic links. They must be stored or compressed with deflate, as nearly all zip files are, because Python can't safely limit the memory that other methods use.
 - IAM requests must be a POST with the parameters in the body. AWS also accepts them in the URL.
 
 ## Facts to build on

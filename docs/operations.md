@@ -68,7 +68,7 @@ runuser -u minicloud -- env HOME=/var/lib/minicloud-containers XDG_RUNTIME_DIR=/
 
 The service must be running, because it owns those directories. It doesn't need a restart. The [README](../README.md#functions) shows how to deploy a function.
 
-To get security updates for Python later, run the last command again with `--update` at the end.
+To get security updates for Python later, run the last command again with `--update` at the end. This also removes the image that it replaces, or does so the next time if a function is still using it.
 
 ## Configuring
 

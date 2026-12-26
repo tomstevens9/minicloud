@@ -20,6 +20,7 @@ import subprocess
 import uuid
 import zipfile
 from collections.abc import Iterator
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any
 
@@ -194,6 +195,29 @@ def test_limits_apply_in_the_service(machine: str) -> None:
     )
     assert "max" not in limits
     assert int(limits[0]) == 128 * 2**20
+
+
+def test_running_function_may_finish_when_the_service_stops(machine: str) -> None:
+    """The server gives requests 5 seconds. systemd must not stop the function itself."""
+    source = "import time\ndef handler(event, context):\n  time.sleep(3)\n  return 'finished'"
+    with ThreadPoolExecutor(1) as executor:
+        invocation = executor.submit(invoke, machine, source)
+        run(
+            machine,
+            "for attempt in $(seq 200); do\n"
+            "  for file in /proc/[0-9]*/cmdline; do\n"
+            # The program that runs the handler
+            "    if { tr '\\0' ' ' < \"$file\"; } 2>/dev/null | grep -q '^/usr.*python.* -P -c'\n"
+            "    then sleep 0.5; systemctl restart minicloud; exit 0; fi\n"
+            "  done\n"
+            "  sleep 0.1\n"
+            "done\n"
+            "echo 'the function did not start'; exit 1",
+        )
+
+        assert invocation.result() == "finished"
+
+    wait_until_healthy(machine)
 
 
 def test_functions_still_run_after_a_reboot(machine: str) -> None:

@@ -17,6 +17,7 @@ import sqlite3
 import sys
 import tempfile
 from collections.abc import Sequence
+from contextlib import suppress
 from pathlib import Path
 from types import FrameType
 
@@ -100,9 +101,7 @@ def _start(arguments: Sequence[str]) -> None:
         )
     admin = AccessKey(settings.admin_access_key_id, settings.admin_secret_access_key)
     signal.signal(signal.SIGTERM, _exit)
-    # Functions reach the API through a socket here. Its path has to be short, and the data
-    # directory's may not be.
-    runtime_dir = Path(tempfile.mkdtemp(prefix="minicloud-", dir=os.environ.get("XDG_RUNTIME_DIR")))
+    runtime_dir = _make_runtime_dir()
     try:
         try:
             # First, because it makes sure that no other server is using the data directory.
@@ -133,6 +132,17 @@ def _start(arguments: Sequence[str]) -> None:
         shutil.rmtree(runtime_dir, ignore_errors=True)
 
 
+def _make_runtime_dir() -> Path:
+    """A new directory for the socket that functions reach the API through."""
+    # Missing or someone else's, if the variable was kept when changing to another user.
+    with suppress(OSError):
+        return Path(tempfile.mkdtemp(prefix="minicloud-", dir=os.environ.get("XDG_RUNTIME_DIR")))
+    try:
+        return Path(tempfile.mkdtemp(prefix="minicloud-"))
+    except OSError as error:
+        sys.exit(f"minicloud: can't make a temporary directory: {error}")
+
+
 def _exit(_signal: int, _frame: FrameType | None) -> None:
     """Stop normally. Once uvicorn has stopped, it sends the process the signal again, which would
     otherwise end it before it has cleaned up."""
@@ -150,7 +160,12 @@ def _listen(host: str, port: int) -> socket.socket:
 
 def _listen_for_functions(path: Path) -> socket.socket:
     listener = socket.socket(socket.AF_UNIX)
-    listener.bind(str(path))
+    # A socket's path may have only about 100 characters. This one is short, wherever it leads.
+    directory = os.open(path.parent, os.O_PATH)
+    try:
+        listener.bind(f"/proc/self/fd/{directory}/{path.name}")
+    finally:
+        os.close(directory)
     # Containers run as another user. Only this server's user can open the directory it is in.
     path.chmod(0o666)
     return listener

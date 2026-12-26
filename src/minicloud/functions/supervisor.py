@@ -9,6 +9,7 @@ The first line of the standard input is JSON, and the rest is the event. The fir
 standard output is JSON too, and the rest is what the handler returned or the error it ended with.
 """
 
+import asyncio
 import base64
 import fcntl
 import json
@@ -20,7 +21,7 @@ import sys
 import threading
 import time
 from collections.abc import Callable
-from contextlib import suppress
+from contextlib import closing, suppress
 from typing import Any
 
 # As in AWS, for everything outside the handler. It doesn't count towards the timeout.
@@ -193,37 +194,32 @@ def _copy_high(descriptor: int) -> int:
 
 
 # The container has no network, but its own programs can connect to each other. boto3 can't use a
-# Unix socket, so this listens on a port and passes everything on.
+# Unix socket, so this listens on a port and passes everything on. It has one thread for all
+# connections, because threads count towards the function's limit on processes.
 
 
 def _connect_to_api(path: str, port: int) -> None:
-    listener = socket.create_server(("127.0.0.1", port), backlog=128)
-    threading.Thread(target=_accept, args=(listener, path), daemon=True).start()
+    listener = socket.create_server(("127.0.0.1", port))
+    threading.Thread(target=lambda: asyncio.run(_relay(listener, path)), daemon=True).start()
 
 
-def _accept(listener: socket.socket, path: str) -> None:
-    while True:
-        client, _ = listener.accept()
-        try:
-            server = socket.socket(socket.AF_UNIX)
-            server.connect(path)
-            for source, target in ((client, server), (server, client)):
-                threading.Thread(target=_copy, args=(source, target), daemon=True).start()
-        except (OSError, RuntimeError):
-            # The server is stopping, or there are too many threads.
-            client.close()
+async def _relay(listener: socket.socket, path: str) -> None:
+    async def connect(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+        # Errors mean that one side has gone, and closing both tells the other.
+        with suppress(OSError), closing(writer):
+            api_reader, api_writer = await asyncio.open_unix_connection(path)
+            with closing(api_writer):
+                await asyncio.gather(_copy(reader, api_writer), _copy(api_reader, writer))
+
+    server = await asyncio.start_server(connect, sock=listener, backlog=1024)
+    await server.serve_forever()
 
 
-def _copy(source: socket.socket, target: socket.socket) -> None:
-    try:
-        while data := source.recv(_CHUNK):
-            target.sendall(data)
-        target.shutdown(socket.SHUT_WR)
-    except OSError:
-        # Tell both sides. The other thread ends too.
-        for end in (source, target):
-            with suppress(OSError):
-                end.shutdown(socket.SHUT_RDWR)
+async def _copy(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+    while data := await reader.read(_CHUNK):
+        writer.write(data)
+        await writer.drain()
+    writer.write_eof()
 
 
 if __name__ == "__main__":

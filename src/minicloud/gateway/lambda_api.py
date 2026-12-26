@@ -37,7 +37,7 @@ from minicloud.functions import (
 )
 from minicloud.gateway.errors import LambdaError, RequestError
 from minicloud.gateway.routing import parse_query
-from minicloud.gateway.signature import SignedRequest, authenticate
+from minicloud.gateway.signature import SignedRequest, authenticate, is_known
 from minicloud.identity import AccessKey, EntityNotFound, Identity, Kind, entity_arn
 
 _ACCOUNT = "000000000000"
@@ -46,7 +46,8 @@ _LATEST = "$LATEST"
 _ARCHITECTURE = {"aarch64": "arm64"}.get(platform.machine(), platform.machine())
 
 # 50 MB of code in base64, and some room for the other parameters. The body has to be read before
-# the signature can be checked, so anyone can make the server hold this much.
+# the signature can be checked, so anyone who knows the ID of an access key can make the server hold
+# this much. That is one reason for not exposing it to the internet.
 _MAX_ZIP = 50 * 1024 * 1024
 _MAX_BODY = _MAX_ZIP * 4 // 3 + 64 * 1024
 # boto3 doesn't look at the answer until it has sent the whole body, so that has to be read even
@@ -277,15 +278,18 @@ class LambdaApi:
         self._identity = identity
         self._functions = functions
         self._region = region
-        # Code is held in memory a few times over while it is checked, so one at a time.
+        # Code is held in memory a few times over while it is checked, so one at a time. Nothing
+        # that a client can delay may happen in the meantime.
         self._uploading = asyncio.Lock()
 
     async def respond(self, request: Request, signed: SignedRequest, request_id: str) -> Response:
         operation, reference = _choose(request.method, signed.raw_path)
+        known = await run_in_threadpool(is_known, signed, self._identity)
+        body = await _read_body(request, operation, keep=known)
         if operation is not None and operation.uploads_code:
             async with self._uploading:
-                return await self._perform(request, signed, request_id, operation, reference)
-        return await self._perform(request, signed, request_id, operation, reference)
+                return await self._perform(request, signed, request_id, operation, reference, body)
+        return await self._perform(request, signed, request_id, operation, reference, body)
 
     async def _perform(
         self,
@@ -294,8 +298,8 @@ class LambdaApi:
         request_id: str,
         operation: _Operation | None,
         reference: str,
+        body: bytes,
     ) -> Response:
-        body = await _read_body(request, operation)
         caller = await run_in_threadpool(
             authenticate,
             signed,
@@ -343,9 +347,13 @@ class LambdaApi:
         )
 
     def _new_target(self, parameters: _Parameters) -> _Target:
-        name = _text(parameters, "FunctionName")
-        check_name(name)
-        return _Target(name, self._arn(self._region, _ACCOUNT, name))
+        target = self._target(_text(parameters, "FunctionName"), None)
+        if not target.exists_here:
+            raise _invalid(
+                f"FunctionName may only name the region {self._region}, the account {_ACCOUNT} "
+                f"and the version {_LATEST}."
+            )
+        return target
 
     def _target(self, reference: str, qualifier: str | None) -> _Target:
         """Find out which function a name, ARN or part of an ARN means."""
@@ -382,7 +390,8 @@ def _choose(method: str, raw_path: bytes) -> tuple[_Operation | None, str]:
     return _OPERATIONS.get((method, rest)), unquote(reference)
 
 
-async def _read_body(request: Request, operation: _Operation | None) -> bytes:
+async def _read_body(request: Request, operation: _Operation | None, *, keep: bool) -> bytes:
+    """Read the whole body. Without `keep`, it is thrown away, because it will be refused."""
     if operation is not None and operation.uploads_code:
         limit = _MAX_BODY
         too_long = LambdaError(
@@ -400,7 +409,7 @@ async def _read_body(request: Request, operation: _Operation | None) -> bytes:
         received += len(chunk)
         if received > _MAX_DISCARDED_BODY:
             raise too_long
-        if max(length, received) <= limit:
+        if keep and max(length, received) <= limit:
             body += chunk
         else:
             body.clear()

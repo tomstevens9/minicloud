@@ -148,3 +148,37 @@ def test_nothing_is_left_in_the_runtime_directory_after_stopping(tmp_path: Path)
     assert status == 0
     assert list(runtime.iterdir()) == []
     assert log.read_text() == ""
+
+
+@pytest.mark.parametrize("variable", ["XDG_RUNTIME_DIR", "TMPDIR"])
+def test_server_starts_with_an_unusual_runtime_directory(tmp_path: Path, variable: str) -> None:
+    """It may belong to someone else, or have a longer path than a socket may have."""
+    directory = tmp_path / ("x" * 120)
+    if variable == "TMPDIR":
+        directory.mkdir()
+    environment = os.environ | {
+        "MINICLOUD_ADMIN_ACCESS_KEY_ID": "admin",
+        "MINICLOUD_ADMIN_SECRET_ACCESS_KEY": "secret",
+        variable: str(directory),
+    }
+    if variable == "TMPDIR":
+        environment.pop("XDG_RUNTIME_DIR", None)
+    with socket.socket() as unused:
+        unused.bind(("127.0.0.1", 0))
+        port = unused.getsockname()[1]
+    options = ["--data-dir", str(tmp_path / "data"), "--port", str(port), "--management-port", "0"]
+    process = subprocess.Popen(
+        [sys.executable, "-m", "minicloud", *options],
+        env=environment,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        text=True,
+    )
+    try:
+        response = _send(port, b"not HTTP\r\n\r\n")
+    finally:
+        process.terminate()
+        output, _ = process.communicate(timeout=10)
+
+    assert response.startswith(b"HTTP/1.1 400 "), output
+    assert process.returncode == 0

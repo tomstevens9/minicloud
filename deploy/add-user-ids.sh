@@ -24,5 +24,7 @@ for file in /etc/subuid /etc/subgid; do
     echo "there are not enough free IDs for minicloud in $file" >&2
     exit 1
   fi
+  # Otherwise, a last line that isn't finished would run into the new one.
+  if [ -n "$(tail -c 1 "$file")" ]; then echo >> "$file"; fi
   echo "minicloud:$start:$count" >> "$file"
 done

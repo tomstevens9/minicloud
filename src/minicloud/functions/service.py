@@ -4,6 +4,7 @@ import asyncio
 import base64
 import hashlib
 import json
+import platform
 import uuid
 from collections.abc import Sequence
 from pathlib import Path
@@ -27,6 +28,10 @@ _CODE = "/var/task"
 _API_SOCKET = "/run/minicloud-api"
 _API_PORT = 9000
 _USER = 1000
+# The system's own directories come first, so that nothing in the function's code replaces them.
+_SYSTEM_LIBRARIES = (
+    f"/usr/local/lib:/lib/{platform.machine()}-linux-gnu:/usr/lib/{platform.machine()}-linux-gnu"
+)
 
 _MAX_PROCESSES = 256
 _TEMPORARY_FILES = "512m"
@@ -50,6 +55,10 @@ class Functions:
         self._api_socket = api_socket
         # Says which containers are this server's. Others may be running on the same machine.
         self._id = hashlib.sha256(bytes(directory.resolve())).hexdigest()[:32]
+
+        # Without this file, no function has ever run, and there is no need to bother Podman.
+        # Whether there are functions says nothing, because one can be deleted while it runs.
+        self._used = directory / "used-containers"
 
     def close(self) -> None:
         self._store.close()
@@ -76,7 +85,7 @@ class Functions:
 
     async def remove_containers(self) -> None:
         """Remove all containers of this server, such as those left when one was killed."""
-        if not await run_in_threadpool(self._store.has_functions):
+        if not self._used.exists():
             return
         try:
             program()
@@ -91,6 +100,7 @@ class Functions:
         """Run a function in a new container. `event` must be JSON."""
         function, code = await run_in_threadpool(self._store.hold, name)
         try:
+            await run_in_threadpool(self._used.touch)
             directory = await run_in_threadpool(self._store.code.unpacked, code)
             try:
                 session = await run_in_threadpool(
@@ -124,7 +134,7 @@ class Functions:
             "request_id": request_id,
             "api_socket": _API_SOCKET,
             "api_port": _API_PORT,
-            "environment": self._environment(function, session),
+            "environment": self._environment(function, session, request_id),
             "worker_source": _WORKER,
             "worker": {
                 "handler": settings.handler,
@@ -135,7 +145,7 @@ class Functions:
                     "invoked_function_arn": arn,
                     "memory_limit_in_mb": str(settings.memory),
                     "aws_request_id": request_id,
-                    "log_group_name": f"/aws/lambda/{function.name}",
+                    "log_group_name": _log_group(function),
                     "log_stream_name": request_id,
                     "identity": None,
                     "client_context": None,
@@ -207,12 +217,15 @@ class Functions:
             f"--mount={_mount(self._api_socket, _API_SOCKET)}",
         ]
 
-    def _environment(self, function: Function, session: AccessKey) -> dict[str, str]:
+    def _environment(
+        self, function: Function, session: AccessKey, request_id: str
+    ) -> dict[str, str]:
         settings = function.settings
         return {
             "PATH": "/usr/local/bin:/usr/local/sbin:/usr/sbin:/usr/bin:/sbin:/bin",
             "LANG": "C.UTF-8",
             "TZ": ":UTC",
+            "LD_LIBRARY_PATH": f"{_SYSTEM_LIBRARIES}:{_CODE}:{_CODE}/lib",
             "AWS_ENDPOINT_URL": f"http://127.0.0.1:{_API_PORT}",
             **settings.environment,
             "_HANDLER": settings.handler,
@@ -222,11 +235,18 @@ class Functions:
             "AWS_REGION": self._region,
             "AWS_DEFAULT_REGION": self._region,
             "AWS_EXECUTION_ENV": f"AWS_Lambda_{RUNTIME}",
+            "AWS_LAMBDA_INITIALIZATION_TYPE": "on-demand",
+            "AWS_LAMBDA_LOG_GROUP_NAME": _log_group(function),
+            "AWS_LAMBDA_LOG_STREAM_NAME": request_id,
             "AWS_LAMBDA_FUNCTION_NAME": function.name,
             "AWS_LAMBDA_FUNCTION_VERSION": "$LATEST",
             "AWS_LAMBDA_FUNCTION_MEMORY_SIZE": str(settings.memory),
             "LAMBDA_TASK_ROOT": _CODE,
         }
+
+
+def _log_group(function: Function) -> str:
+    return f"/aws/lambda/{function.name}"
 
 
 def _failure(error_type: str, message: str, request_id: str) -> Outcome:

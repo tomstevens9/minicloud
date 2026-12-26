@@ -13,8 +13,9 @@ from dataclasses import dataclass
 
 from minicloud.functions.errors import FunctionsUnavailable
 
-# What Podman says about a problem of its own, instead of the container's exit status.
-_PODMAN_FAILED = 125
+# The container didn't start. The problem is Podman's own, or comes from the program that it uses to
+# start containers. The supervisor never ends with these.
+_NOT_STARTED = (125, 126, 127)
 _MAX_ERROR = 64 * 1024
 _CHUNK = 64 * 1024
 
@@ -71,7 +72,7 @@ async def run_container(
         await asyncio.shield(remove([name]))
         raise
     message = error.decode(errors="replace").strip()
-    if status == _PODMAN_FAILED:
+    if status in _NOT_STARTED:
         raise FunctionsUnavailable(f"podman run failed: {message}")
     return Finished(status, output, message)
 

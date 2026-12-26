@@ -48,10 +48,6 @@ class Store:
     def close(self) -> None:
         self._database.close()
 
-    def has_functions(self) -> bool:
-        with self._database.transaction() as database:
-            return database.execute("SELECT 1 FROM functions LIMIT 1").fetchone() is not None
-
     def check(self) -> None:
         self._database.check()
 

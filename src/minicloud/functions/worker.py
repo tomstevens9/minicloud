@@ -7,12 +7,16 @@ https://docs.aws.amazon.com/lambda/latest/dg/python-context.html
 import importlib
 import json
 import logging
+import math
 import os
+import re
 import sys
 import time
 import traceback
+import uuid
 from collections.abc import Callable
 from datetime import UTC, datetime
+from decimal import Decimal
 from io import TextIOWrapper
 from types import SimpleNamespace
 from typing import Any
@@ -105,8 +109,19 @@ def _find_handler(name: str) -> Callable[[Any, Any], Any]:
 
 
 def _to_json(result: object) -> bytes:
+    """Like AWS's runtime, accept decimals, and don't escape characters that aren't ASCII."""
+    # Python can't write a decimal without losing digits, so these take their place at first. Nobody
+    # can guess the mark, so no other text is changed.
+    mark = uuid.uuid4().hex
+
+    def convert(value: object) -> object:
+        if not isinstance(value, Decimal):
+            raise TypeError(f"Object of type {type(value).__name__} is not JSON serializable")
+        return math.nan if value.is_nan() else f"{mark}{value}"
+
     try:
-        return json.dumps(result).encode()
+        text = json.dumps(result, ensure_ascii=False, default=convert)
+        return re.sub(f'"{mark}([^"]*)"', r"\1", text).encode()
     except (TypeError, ValueError, RecursionError) as error:
         raise _Failure("Runtime.MarshalError", f"Unable to marshal response: {error}") from error
 

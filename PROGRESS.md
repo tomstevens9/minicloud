@@ -18,7 +18,9 @@ history. Keep this file short: replace what is out of date, don't add a diary.
 
 ## Next step
 
-1. Review `milestone-5-functions` with the `review-branch` skill, and merge it.
+1. Merge `milestone-5-functions`. It has been reviewed, and the 13 problems found are fixed. The tests
+   added with the fixes still need a human's approval: `test_function_compatibility.py`, and the one
+   about stopping the service in `test_function_installation.py`.
 2. Check on GitHub that its test machines let Podman limit containers. That has only been tried on
    the development machine and in a Debian container.
 3. On a new branch, change the current milestone in `CLAUDE.md` to 6.

@@ -51,6 +51,12 @@ def signed_service(request: SignedRequest) -> str:
     return _parse_authorization(request.header("authorization")).service
 
 
+def is_known(request: SignedRequest, identity: Identity) -> bool:
+    """Whether the access key exists. This proves nothing, but needs only the headers."""
+    key_id = _parse_authorization(request.header("authorization")).access_key_id
+    return identity.find_access_key(key_id) is not None
+
+
 def authenticate(
     request: SignedRequest,
     identity: Identity,
