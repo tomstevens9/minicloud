@@ -205,6 +205,11 @@ Signature Version 4 needs the original secret key, so access keys can't be store
 - **Secrets reach a container as input.** Any user of the machine can read a program's arguments, and Podman stores a container's environment variables on the disk.
 - **Lambda error codes and types:** AWS's documentation doesn't say what a wrong signature, a damaged zip file, a reserved environment variable or an unusable handler gives. We return `InvalidSignatureException`, `InvalidParameterValueException` for the next two, and the types `Runtime.ImportModuleError`, `Runtime.HandlerNotFound` and `Runtime.MarshalError`. Running out of memory is a `Runtime.ExitError` with `signal: killed`. None of these has been checked against real AWS.
 - **Containers have no network.** They reach the API port through a Unix socket, which is the only thing from the host that is mounted besides the function's code. Podman's own networks reach the internet, or need a recent version to block it.
+- **How many functions run at once:** 10 by default, changed with `--max-functions`. Invocations and events share the limit. Above it, Invoke returns AWS's 429 `TooManyRequestsException`, and events wait in the queue, which doesn't count as an attempt.
+- **Delays between attempts:** one minute, then two, as in Lambda. `--retry-delay` changes the first, and the second is always twice as long.
+- **Seeing failed events before the console exists:** a command, `python -m minicloud failed-events --data-dir DIR`, prints one JSON object for each. AWS has no API for this. Retrying them is left to milestone 8.
+- **An attempt cut short because the server stopped** doesn't count as one of the three, because it says nothing about the function.
+- **Only `s3:ObjectCreated:*` can be asked for.** Narrower types, such as `s3:ObjectCreated:Put`, are refused with `NotImplemented`. The event itself still says which operation it was.
 
 ## Decisions still open
 
