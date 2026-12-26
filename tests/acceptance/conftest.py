@@ -53,6 +53,7 @@ from botocore.exceptions import ClientError
 from mypy_boto3_iam import IAMClient
 from mypy_boto3_lambda import LambdaClient
 from mypy_boto3_s3 import S3Client
+from mypy_boto3_scheduler import EventBridgeSchedulerClient
 
 HOST = "127.0.0.1"
 # The server's default region. See "Decisions made" in SPEC.md.
@@ -66,6 +67,17 @@ TRUST_POLICY = {
         {
             "Effect": "Allow",
             "Principal": {"Service": "lambda.amazonaws.com"},
+            "Action": "sts:AssumeRole",
+        }
+    ],
+}
+
+SCHEDULER_TRUST_POLICY = {
+    "Version": "2012-10-17",
+    "Statement": [
+        {
+            "Effect": "Allow",
+            "Principal": {"Service": "scheduler.amazonaws.com"},
             "Action": "sts:AssumeRole",
         }
     ],
@@ -182,15 +194,68 @@ class Server:
             aws_secret_access_key=secret_access_key,
         )
 
-    def create_role(self, *statements: Mapping[str, object]) -> str:
-        """The name of a new role for functions, which allows only what the statements do."""
+    def scheduler(
+        self,
+        *,
+        region: str = REGION,
+        access_key_id: str = ADMIN_ACCESS_KEY_ID,
+        secret_access_key: str = ADMIN_SECRET_ACCESS_KEY,
+    ) -> EventBridgeSchedulerClient:
+        """The same as client(), but for EventBridge Scheduler."""
+        return boto3.client(
+            "scheduler",
+            endpoint_url=self.endpoint_url,
+            region_name=region,
+            aws_access_key_id=access_key_id,
+            aws_secret_access_key=secret_access_key,
+        )
+
+    def create_role(
+        self,
+        *statements: Mapping[str, object],
+        trust: Mapping[str, object] = MappingProxyType(TRUST_POLICY),
+    ) -> str:
+        """The name of a new role, which allows only what the statements do.
+
+        It is for functions, unless `trust` is another trust policy.
+        """
         name = f"role-{uuid.uuid4().hex}"
-        self.iam().create_role(RoleName=name, AssumeRolePolicyDocument=json.dumps(TRUST_POLICY))
+        self.iam().create_role(RoleName=name, AssumeRolePolicyDocument=json.dumps(dict(trust)))
         if statements:
             document = {"Version": "2012-10-17", "Statement": statements}
             self.iam().put_role_policy(
                 RoleName=name, PolicyName="policy", PolicyDocument=json.dumps(document)
             )
+        return name
+
+    def create_scheduler_role(self, function: str = "*") -> str:
+        """The name of a new role that lets a schedule invoke the function, or any function."""
+        invoke = {
+            "Effect": "Allow",
+            "Action": "lambda:InvokeFunction",
+            "Resource": function_arn(function),
+        }
+        return self.create_role(invoke, trust=SCHEDULER_TRUST_POLICY)
+
+    def schedule(
+        self, function: Function, expression: str, event: object = None, **settings: Any
+    ) -> str:
+        """The name of a new schedule that gives the function `event`.
+
+        It has a role of its own. `settings` are more parameters for CreateSchedule.
+        """
+        name = f"schedule-{uuid.uuid4().hex}"
+        self.scheduler().create_schedule(
+            Name=name,
+            ScheduleExpression=expression,
+            FlexibleTimeWindow={"Mode": "OFF"},
+            Target={
+                "Arn": function_arn(function.name),
+                "RoleArn": role_arn(self.create_scheduler_role(function.name)),
+                "Input": json.dumps(event),
+            },
+            **settings,
+        )
         return name
 
     def deploy(
@@ -320,6 +385,11 @@ class User:
 
     def functions(self) -> LambdaClient:
         return self.server.functions(
+            access_key_id=self.access_key_id, secret_access_key=self.secret_access_key
+        )
+
+    def scheduler(self) -> EventBridgeSchedulerClient:
+        return self.server.scheduler(
             access_key_id=self.access_key_id, secret_access_key=self.secret_access_key
         )
 
@@ -634,6 +704,12 @@ def iam(server: Server) -> IAMClient:
 def functions(server: Server, function_runtime: None) -> LambdaClient:
     """A boto3 client for Lambda, signed in as the admin."""
     return server.functions()
+
+
+@pytest.fixture(scope="session")
+def scheduler(server: Server) -> EventBridgeSchedulerClient:
+    """A boto3 client for EventBridge Scheduler, signed in as the admin."""
+    return server.scheduler()
 
 
 @pytest.fixture(scope="session")

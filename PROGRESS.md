@@ -12,16 +12,18 @@ history. Keep this file short: replace what is out of date, don't add a diary.
 | 3. Identity | Done, reviewed and merged into `main` |
 | 4. Deployment | Done, reviewed and merged into `main` |
 | 5. Functions | Done, reviewed and merged into `main` |
-| 6. Events | Done on `milestone-6-events`, waiting for review and merge |
-| 7. Schedules | Not started |
+| 6. Events | Done, reviewed and merged into `main` |
+| 7. Schedules | Acceptance tests written on `milestone-7-schedules`, waiting for a human to review them |
 | 8. Console and doc site | Not started |
 
 ## Next step
 
-1. Review and merge `milestone-6-events`. A human has approved its acceptance tests and the five
-   decisions in them, but not yet the other additions to `SPEC.md`.
-2. On a new branch, change the current milestone in `CLAUDE.md` to 7. Decide which AWS API to follow
-   for schedules, write the acceptance tests, and stop for a human to review them.
+1. Review the acceptance tests for milestone 7, `test_schedules.py` and `test_schedule_runs.py`, and
+   the decisions about schedules in `SPEC.md`. They fail until it is implemented.
+2. Implement it. The tests can't wait for a change to or from daylight saving, or for the end of a
+   month, so calculating times needs unit tests of its own.
+3. The new tests add several minutes to the acceptance job in `check.yml`, which stops after 10 and
+   has taken up to 7. It may need a higher limit.
 
 ## Known gaps
 
