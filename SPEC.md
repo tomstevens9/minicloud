@@ -166,7 +166,7 @@ An unsupported operation or setting returns an error. It never silently succeeds
 - Files in `/tmp` count towards a function's memory.
 - A function's credentials stop working when the invocation ends. In AWS they last for hours.
 - The environment variables `LAMBDA_RUNTIME_DIR` and `PYTHONPATH`, and those for X-Ray, are not set.
-- A function's log has no `START`, `END` and `REPORT` lines, and only its last 4 KB is returned. Nothing keeps the rest yet.
+- A function's log has no `START`, `END` and `REPORT` lines, and only its last 4 KB is returned or kept.
 - A function whose modules take more than 10 seconds to import fails. AWS tries again, with the function's own timeout.
 - A zip file may have 50,000 entries, which may only be files and directories, not symbolic links. They must be stored or compressed with deflate, as nearly all zip files are, because Python can't safely limit the memory that other methods use.
 - Buckets can trigger only functions, and only for `s3:ObjectCreated:*`. Topics, queues, EventBridge, other event types and skipping the check that a function exists return `NotImplemented`.
@@ -219,7 +219,7 @@ Signature Version 4 needs the original secret key, so access keys can't be store
 - **Containers have no network.** They reach the API port through a Unix socket, which is the only thing from the host that is mounted besides the function's code. Podman's own networks reach the internet, or need a recent version to block it.
 - **How many functions run at once:** 10 by default, changed with `--max-functions`. Invocations and events share the limit. Above it, Invoke returns AWS's 429 `TooManyRequestsException`, and events wait in the queue, which doesn't count as an attempt.
 - **Delays between attempts:** one minute, then two, as in Lambda. `--retry-delay` changes the first, and the second is always twice as long.
-- **Seeing failed events before the console exists:** a command, `python -m minicloud failed-events --data-dir DIR`, prints one JSON object for each. AWS has no API for this. Retrying them is left to milestone 8.
+- **Seeing failed events without the console:** a command, `python -m minicloud failed-events --data-dir DIR`, prints one JSON object for each. AWS has no API for this. The console can also retry and delete them.
 - **An attempt cut short because the server stopped** doesn't count as one of the three, because it says nothing about the function.
 - **Only `s3:ObjectCreated:*` can be asked for.** Narrower types, such as `s3:ObjectCreated:Put`, are refused with `NotImplemented`. The event itself still says which operation it was.
 - **An attempt that fails because this machine can't run functions** doesn't count either, such as when Podman is missing or the disk is full. The event is tried again after the first delay, for as long as it takes. No other event starts a function for up to 5 seconds, so that a long queue doesn't keep the machine busy with attempts that can't succeed.
@@ -237,11 +237,6 @@ Signature Version 4 needs the original secret key, so access keys can't be store
 - **Uploads in the console: an ordinary form, read with python-multipart.** The console then works without JavaScript. The file must be streamed into storage as it arrives, not first copied to a temporary file.
 - **Browser tests: Playwright, with Chromium in a Podman container.** The tests already need Podman, and nothing has to be installed as root. Both are needed only for development.
 - **Doc site: MkDocs 1.6, needed only for building.** Its strict mode fails on broken links. MkDocs 2 is an incompatible rewrite, so the version is limited to 1.x. The Markdown files stay ordinary Markdown, so that another tool could replace it.
-
-## Decisions proposed for milestone 8
-
-The acceptance tests assume these. When a human has approved them, move them to "Decisions made".
-
 - **Addresses:** the console is at `/console/` and the doc site at `/docs/`, both on the management port. `/` remains a 404.
 - **The site is built by `make docs`** into `site/`, which git ignores. The server finds it with `--docs-dir DIR`. Without that option, `/docs/` is a 404. The operations guide builds the site as part of "Installing".
 - **Which Markdown files are in the site:** `README.md`, `SPEC.md`, `PROGRESS.md`, `CLAUDE.md` and everything in `docs/`. The README links to all of the others, and a link to a missing page fails the build.
@@ -261,3 +256,5 @@ The acceptance tests assume these. When a human has approved them, move them to 
 - **The value of an environment variable is never shown**, only its name, because it may be a secret.
 - **Retrying an event gives it three new attempts.** It leaves the list at once, and comes back if they all fail.
 - **Deleting an object or a failed event asks for confirmation** on a page of its own, because neither can be undone.
+- **A form is accepted only from the console's own pages**, which its `Origin` header shows. A cookie that is limited to the same site isn't enough, because browsers count every port of a machine as one site. A bucket or another program there could then act for the person who is signed in.
+- **Nothing that is downloaded is displayed.** Every object is sent as an unknown type and as a file to save. Otherwise, a page stored in a bucket could act for whoever opens it.

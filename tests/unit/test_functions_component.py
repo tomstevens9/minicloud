@@ -4,7 +4,9 @@ Nothing here needs Podman: a small script takes its place.
 """
 
 import asyncio
+import base64
 import io
+import json
 import os
 import re
 import shutil
@@ -25,6 +27,7 @@ from minicloud.functions import (
     FunctionsUnavailable,
     InvalidSetting,
     NoSpaceForCode,
+    Outcome,
     RoleNotUsable,
     Settings,
     build_image,
@@ -313,6 +316,67 @@ def test_code_is_let_go_and_credentials_end_after_a_failure(
     assert identity.find_access_key(session.id) is None
     assert not identity.is_allowed(session, "s3:GetObject", "arn:aws:s3:::bucket/key")
     assert list((tmp_path / "functions" / "code").iterdir()) == []
+
+
+# Logs
+
+
+def answer(log: bytes) -> str:
+    """A stand-in for Podman whose functions succeed and write this."""
+    header = json.dumps({"limited": True, "failed": False, "log": base64.b64encode(log).decode()})
+    return f"""[ "$1" = images ] && echo id || {{ cat > /dev/null; echo '{header}'; echo null; }}"""
+
+
+def test_only_the_latest_invocations_are_kept(
+    functions: Functions, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    replace_podman(monkeypatch, tmp_path, answer(b"\xff\0"))
+    for name in ("name", "other"):
+        functions.create(name, SETTINGS, make_zip(("main.py", "")))
+    asyncio.run(functions.invoke("other", "arn", b"{}", "of the other"))
+    for number in range(53):
+        asyncio.run(functions.invoke("name", "arn", b"{}", str(number)))
+
+    kept = functions.recent_invocations("name")
+
+    assert [invocation.request_id for invocation in kept] == [str(n) for n in range(52, 2, -1)]
+    assert {invocation.log for invocation in kept} == {b"\xff\0"}
+    assert [entry.request_id for entry in functions.recent_invocations("other")] == ["of the other"]
+
+
+def test_logs_are_deleted_with_the_function(
+    functions: Functions, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Even if it is deleted while it runs. A new one with its name must not have them."""
+    replace_podman(monkeypatch, tmp_path, answer(b"private"))
+    functions.create("name", SETTINGS, make_zip(("main.py", "")))
+    invoke(functions)
+    assert len(functions.recent_invocations("name")) == 1
+
+    record = functions._store.record_invocation
+
+    def delete_first(name: str, request_id: str, outcome: Outcome) -> None:
+        functions.delete("name")
+        record(name, request_id, outcome)
+
+    monkeypatch.setattr(functions._store, "record_invocation", delete_first)
+    invoke(functions)
+    functions.create("name", SETTINGS, make_zip(("main.py", "")))
+    assert functions.recent_invocations("name") == []
+
+
+def test_result_is_returned_even_if_the_log_cannot_be_kept(
+    functions: Functions, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    replace_podman(monkeypatch, tmp_path, answer(b""))
+    functions.create("name", SETTINGS, make_zip(("main.py", "")))
+
+    def fail(*_: object) -> None:
+        raise OSError("the disk is full")
+
+    monkeypatch.setattr(functions._store, "record_invocation", fail)
+    outcome = asyncio.run(functions.invoke("name", "arn", b"{}", "id"))
+    assert outcome.payload == b"null\n"
 
 
 # The image

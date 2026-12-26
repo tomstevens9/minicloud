@@ -14,7 +14,10 @@ Install [uv](https://docs.astral.sh/uv/), and use it to install Python and the s
 curl -LsSf https://astral.sh/uv/install.sh | env UV_INSTALL_DIR=/usr/local/bin UV_NO_MODIFY_PATH=1 sh
 cd /opt/minicloud
 UV_PYTHON_INSTALL_DIR=/opt/minicloud-python uv sync --locked --no-dev --managed-python --compile-bytecode
+UV_PYTHON_INSTALL_DIR=/opt/minicloud-python uv run --locked --isolated --only-group docs --managed-python mkdocs build --strict
 ```
+
+The last command builds the doc site, which is this guide and the other documents as web pages, in `/opt/minicloud/site`.
 
 Create the user that the server runs as:
 
@@ -76,14 +79,28 @@ Up to 10 functions run at once. If their `MemorySize` together could be more tha
 
 ### Failed events
 
-When a new object or a schedule triggers a function and the function fails three times, the event is kept. This prints each one as a line of JSON, with the function, the name of the schedule if there is one, the event, the error and the end of the function's log. It works whether or not the server is running:
+When a new object or a schedule triggers a function and the function fails three times, the event is kept until someone deals with it. Once the function works, open "Failed events" in the [console](#using-the-console), and retry the event or delete it. Retrying gives it three new attempts.
+
+This prints each one as a line of JSON, with the function, the name of the schedule if there is one, the event, the error and the end of the function's log. It works whether or not the server is running:
 
 ```
 cd /
 runuser -u minicloud -- /opt/minicloud/.venv/bin/python -m minicloud failed-events --data-dir /var/lib/minicloud
 ```
 
-The log is whatever the function wrote, so treat it as confidential. Nothing tries these events again or removes them yet. Once the function works, upload the object again, or invoke the function yourself with the event of a schedule.
+The log is whatever the function wrote, so treat it as confidential.
+
+## Using the console
+
+The console is at `http://127.0.0.1:9001/console/`, and the doc site at `http://127.0.0.1:9001/docs/`. The [README](../README.md#console) says what the console can do, and which permissions it needs.
+
+Both can only be opened on the machine itself. To use them from another one, forward the port through SSH, and open the same addresses there while this runs:
+
+```
+ssh -N -L 9001:127.0.0.1:9001 YOU@THE-MACHINE
+```
+
+Restarting the server signs everyone out of the console.
 
 ## Configuring
 
@@ -94,7 +111,7 @@ The [README](../README.md#settings) lists all the settings. Change them in `/etc
 
 Then run `systemctl restart minicloud`. Requests and invocations that are running get about 5 seconds to finish. Functions that are running for an event are stopped, and run again after the restart.
 
-Neither port is safe to expose to the internet. Traffic isn't encrypted, and the health check answers anyone.
+Neither port is safe to expose to the internet. Traffic isn't encrypted, including what you type to sign in to the console, and the health check and the doc site answer anyone.
 
 ### Free disk space
 
@@ -110,7 +127,7 @@ A newer server upgrades the data when it starts, and older servers refuse it fro
 
 1. [Make a backup](#backing-up) with the version that is running now. Milestone 3 and earlier can't do this: run `systemctl stop minicloud`, and copy the whole of `/var/lib/minicloud` instead.
 2. Replace the files in `/opt/minicloud` with the new version. Keep `.venv`.
-3. Run the last command of the first step in [Installing](#installing), which starts with `UV_PYTHON_INSTALL_DIR`, from `/opt/minicloud`.
+3. Run the last two commands of the first step in [Installing](#installing), which start with `UV_PYTHON_INSTALL_DIR`, from `/opt/minicloud`.
 4. If you [run functions](#running-functions), run the command there that builds the image. It does nothing if the image is still the right one.
 5. Copy the service file again, and run `systemctl daemon-reload` and `systemctl restart minicloud`.
 6. Check that `curl http://127.0.0.1:9001/health` prints `ok`.
@@ -132,7 +149,7 @@ cd /
 runuser -u minicloud -- /opt/minicloud/.venv/bin/python -m minicloud backup --data-dir /var/lib/minicloud "/var/backups/minicloud/$(date +%Y-%m-%d-%H%M%S).tar"
 ```
 
-- **A backup contains secret keys**, as well as all the objects, functions with their environment variables, schedules, and events that are waiting or have failed. After restoring, waiting events are delivered, so functions may run again for objects that they had already dealt with. Schedules make up for the time since the backup with one run each, and any that were deleted since then are back. Only its owner can read it. Keep it that way for any copies, and encrypt those that leave the machine.
+- **A backup contains secret keys**, as well as all the objects, functions with their environment variables and recent logs, schedules, and events that are waiting or have failed. After restoring, waiting events are delivered, so functions may run again for objects that they had already dealt with. Schedules make up for the time since the backup with one run each, and any that were deleted since then are back. Only its owner can read it. Keep it that way for any copies, and encrypt those that leave the machine.
 - **Copy backups to another machine.** One on the same disk doesn't help when the disk fails.
 - **Back up `/etc/minicloud/minicloud.env` too.** It has the admin's secret, which isn't in the data.
 - Every backup is complete, so it takes as much space as the objects do. Old ones are not removed for you.
@@ -184,6 +201,7 @@ Each request is one line of JSON. The most useful fields are:
 | `request_id` | The same ID that the client got. `boto3` has it in `ResponseMetadata.RequestId`, including on errors |
 | `status` | The HTTP status |
 | `error` | The AWS error code, if the request was refused |
+| `refused` | The permission that someone was missing in the console |
 | `exception` | What went wrong inside the server. This is a bug, or a problem with the disk |
 | `disconnected` | The client went away before the response was finished |
 | `milliseconds` | How long the request took |
@@ -204,6 +222,8 @@ journalctl -u minicloud -o cat | grep '"exception"'
 | `another server is already using` | Stop the other one. Only one server can use a data directory |
 | `was written by a newer version` | Install that version, or restore a backup made by this one |
 | `restoring to … was interrupted` | Empty the directory, and restore again |
+| `/docs/` says that there is no doc site | Run the last command of the first step in [Installing](#installing) |
+| The console says that a request came from another site | Open it at the address that the server sees. A proxy in between must pass on the `Host` header unchanged |
 | `can't listen on port` | Another program has the port. Stop it, or [change the port](#configuring) |
 | `InsufficientStorage` | [Free some disk space](#free-disk-space) |
 | `RequestTimeTooSkewed` | The clocks of the client and the server differ by more than 15 minutes |

@@ -4,6 +4,8 @@ version = "0.1.0"
 description = "A small AWS-compatible cloud: object storage, identity and functions"
 requires-python = ">=3.12"
 dependencies = [
+    "jinja2>=3.1.6",
+    "python-multipart>=0.0.37",
     "starlette>=1.11.2",
     "uvicorn>=0.58.0",
 ]

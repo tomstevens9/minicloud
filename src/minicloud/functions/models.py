@@ -42,6 +42,17 @@ class Outcome:
 
 
 @dataclass(frozen=True)
+class Invocation:
+    """One that has ended."""
+
+    request_id: str
+    failed: bool
+    log: bytes
+    """The last 4 KB of what the function wrote. It may contain anything."""
+    ended_at: datetime
+
+
+@dataclass(frozen=True)
 class Page[T]:
     """Part of a list, and whether there is more after it."""
 

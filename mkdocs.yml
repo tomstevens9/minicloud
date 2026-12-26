@@ -1,0 +1,27 @@
+# The doc site. `make docs` builds it in the directory `site`.
+site_name: Mini cloud
+docs_dir: docs
+site_dir: site
+theme:
+  name: mkdocs
+  # This would come from another site.
+  highlightjs: false
+# Finds the pages, because most of them aren't in docs_dir.
+hooks: [mkdocs_hooks.py]
+nav:
+  - Getting started: README.md
+  - Operating: docs/operations.md
+  - Project:
+      - Specification: SPEC.md
+      - Progress: PROGRESS.md
+      - Rules for contributing: CLAUDE.md
+# With --strict, each of these makes the build fail.
+validation:
+  nav:
+    omitted_files: warn
+    not_found: warn
+  links:
+    not_found: warn
+    anchors: warn
+    absolute_links: warn
+    unrecognized_links: warn

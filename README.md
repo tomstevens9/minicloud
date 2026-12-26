@@ -1,6 +1,6 @@
 # Mini cloud
 
-AWS-compatible object storage and functions, with users and permissions, that run on one Linux machine. You use it with AWS's own tools, such as `boto3`, pointed at your own server. New objects and schedules can trigger functions. A web console is planned: see [SPEC.md](SPEC.md) for the scope and [PROGRESS.md](PROGRESS.md) for what works today.
+AWS-compatible object storage and functions, with users and permissions, that run on one Linux machine. You use it with AWS's own tools, such as `boto3`, pointed at your own server. New objects and schedules can trigger functions, and a small [web console](#console) shows what is there. See [SPEC.md](SPEC.md) for the scope and [PROGRESS.md](PROGRESS.md) for what works today.
 
 It is still being built, and must not be exposed to the internet. To run it as a service, back it up and upgrade it, follow the [operations guide](docs/operations.md).
 
@@ -169,7 +169,7 @@ It prints `1`.
 
 - In a function, `boto3` needs no settings. It uses temporary credentials for the function's role, which stop working when the invocation ends.
 - A function can reach this server's API and nothing else: not the internet, nor other programs on the machine. Put any packages it needs, other than `boto3`, in the zip file.
-- If the handler fails, the response still has status 200. Check whether it has `FunctionError`. With `LogType="Tail"`, it also has the end of the function's log. The rest of the log isn't kept.
+- If the handler fails, the response still has status 200. Check whether it has `FunctionError`. With `LogType="Tail"`, it also has the end of the function's log. The [console](#console) shows the same part of the log for recent invocations.
 - Each invocation starts a new container, which takes about half a second. Nothing is left in memory or in `/tmp` for the next one.
 - `Timeout` is 3 seconds unless you set it, and can be up to 1,800. Your client may give up sooner: `boto3` waits 60 seconds.
 - `MemorySize` is 128 MB unless you set it. Files in `/tmp` count towards it, and may have 512 MB in total.
@@ -334,16 +334,39 @@ It prints `ENABLED`.
 Know these before you rely on functions. "Differences from AWS" in [SPEC.md](SPEC.md) has the full list of where they differ from Lambda.
 
 - **Ten run at once,** unless you set `--max-functions`. Each may use its whole `MemorySize`, so make sure that the machine has enough memory for that many. Above the limit, Invoke returns `TooManyRequestsException`, and events wait their turn. Many waiting events can keep Invoke from getting a turn.
-- **Failed events are kept for ever.** There is no way yet to try them again or remove them.
+- **Failed events are kept until you retry or delete them** in the [console](#console). Nothing warns you about them.
 - **Slow imports always fail.** A function's modules must be imported within 10 seconds, and a longer `Timeout` doesn't help. AWS would try again.
 - **At most one CPU, and 256 processes and threads,** whatever the function's memory.
-- **Logs aren't kept.** Only the last 4 KB can be had, with the response.
+- **Most logs aren't kept.** Only the last 4 KB of each invocation can be had, for a function's last 50 invocations.
 - **Only `python3.14`, with the code in the request.** There are no layers, versions or asynchronous invocations. To change a setting, delete the function and create it again.
 - **Zip files** can't contain symbolic links, and must be stored or compressed with deflate, as nearly all are.
 - **Stopping the server** gives functions that were invoked about 5 seconds to finish. After that they are stopped, and nothing runs them again. Those running for an event are stopped at once, and run again when the server starts.
 - **Uploads use memory before they are checked.** Someone who knows the ID of an access key, even without its secret, can make the server hold about 70 MB for each connection. This is one more reason not to expose the port to the internet.
 - **Tried on few systems:** Ubuntu 26.04 with Podman 5.7, and Debian 13 with Podman 5.4. Podman 4, which Ubuntu 24.04 has, and SELinux, which Fedora uses, are untested.
 - **Not compared with a real AWS account.** Some error codes are a best guess, because AWS's documentation doesn't give them.
+
+## Console
+
+The console is a few plain web pages, on a port of its own. While the server from the quickstart runs, open <http://127.0.0.1:9001/console/>, and sign in with an access key and its secret: the admin's, or those of a user. You can:
+
+- browse buckets, and upload, download and delete objects
+- look at users, roles and their policies
+- look at functions, and the end of the log of each one's last 50 invocations
+- retry or delete failed events, which are those that a function failed to handle three times
+
+Changing users, roles and functions needs the API. Uploads can have up to 5 GiB, less a little for the form around them.
+
+A session lasts for 12 hours, or until the server restarts. Deleting the access key ends it too.
+
+Every page needs the same permissions as the API would, and says which one is missing. The API has nothing for logs and failed events, so these need the permissions that Amazon CloudWatch Logs would, on `arn:aws:logs:home-1:000000000000:log-group:/aws/lambda/NAME`:
+
+| To | Action | Resource |
+|---|---|---|
+| See a function's logs and its failed events | `logs:FilterLogEvents` | The ARN above |
+| Retry a failed event | `lambda:InvokeFunction` | The function |
+| Delete a failed event | `logs:DeleteLogStream` | The ARN above, followed by `:log-stream:*` |
+
+`make docs` turns these documents into a web site in the directory `site`. Start the server with `--docs-dir site` to have it at <http://127.0.0.1:9001/docs/>.
 
 ## Settings
 
@@ -352,7 +375,8 @@ Know these before you rely on functions. "Differences from AWS" in [SPEC.md](SPE
 | `--data-dir` | Required | Where everything is stored. Only one server can use it at a time |
 | `--host` | `127.0.0.1` | Address to listen on. Traffic is not encrypted, so think before changing it |
 | `--port` | `9000` | Port for AWS requests |
-| `--management-port` | `9001` | Port for the health check, `GET /health` |
+| `--management-port` | `9001` | Port for the [console](#console), the doc site and the health check, `GET /health` |
+| `--docs-dir` | None | Where `make docs` built the doc site. Without it, `/docs/` says how to build it |
 | `--min-free-mib` | `1024` | Uploads that would leave less than this many MiB of the disk free are refused, with a 507 `InsufficientStorage` error |
 | `--max-functions` | `10` | How many functions may run at once |
 | `--retry-delay` | `60` | Seconds to wait after a function first fails to handle an event. The second wait is twice as long |

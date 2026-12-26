@@ -4,7 +4,9 @@ import asyncio
 import base64
 import hashlib
 import json
+import logging
 import platform
+import traceback
 import uuid
 from collections.abc import Sequence
 from pathlib import Path
@@ -13,11 +15,13 @@ from starlette.concurrency import run_in_threadpool
 
 from minicloud.functions.errors import FunctionsUnavailable, RoleNotUsable, TooManyInvocations
 from minicloud.functions.image import IMAGE, require_image
-from minicloud.functions.models import Function, Outcome, Page, Settings
+from minicloud.functions.models import Function, Invocation, Outcome, Page, Settings
 from minicloud.functions.podman import OutputTooLong, podman, program, remove, run_container
 from minicloud.functions.settings import MAX_EVENT, RUNTIME
 from minicloud.functions.store import Store
 from minicloud.identity import ACCOUNT, AccessKey, EntityNotFound, Identity
+
+_log = logging.getLogger("minicloud.functions")
 
 _SOURCES = Path(__file__).parent
 _SUPERVISOR = (_SOURCES / "supervisor.py").read_text()
@@ -91,6 +95,10 @@ class Functions:
     def delete(self, name: str) -> None:
         self._store.delete(name)
 
+    def recent_invocations(self, name: str) -> list[Invocation]:
+        """The latest invocations of a function that have ended, starting with the last."""
+        return self._store.recent_invocations(name)
+
     async def remove_containers(self) -> None:
         """Remove all containers of this server, such as those left when one was killed."""
         if not self._used.exists():
@@ -133,12 +141,22 @@ class Functions:
                     "The function's role no longer exists, or doesn't trust Lambda."
                 ) from None
             try:
-                return await self._run(function, arn, directory, session, event, request_id)
+                outcome = await self._run(function, arn, directory, session, event, request_id)
             finally:
                 # The credentials are of no use to anyone from now on.
                 self._identity.end_session(session)
+            await run_in_threadpool(self._record, name, request_id, outcome)
+            return outcome
         finally:
             await asyncio.shield(run_in_threadpool(self._store.code.let_go, code))
+
+    def _record(self, name: str, request_id: str, outcome: Outcome) -> None:
+        try:
+            self._store.record_invocation(name, request_id, outcome)
+        except Exception:
+            # The function has run, so whoever is waiting still has to get the result.
+            entry = {"function": name, "exception": traceback.format_exc()}
+            _log.warning(json.dumps(entry))
 
     async def _run(
         self,

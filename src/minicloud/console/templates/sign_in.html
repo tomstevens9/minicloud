@@ -1,0 +1,13 @@
+{% extends "layout.html" %}
+{% block title %}Sign in{% endblock %}
+{% block navigation %}{% endblock %}
+{% block content %}
+{% if alert %}
+<p role="alert">{{ alert }}</p>
+{% endif %}
+<form method="post" action="{{ address("sign-in") }}" class="fields">
+<label>Access key ID <input name="access-key-id" autocomplete="username" required autofocus></label>
+<label>Secret access key <input name="secret-access-key" type="password" autocomplete="current-password" required></label>
+<button>Sign in</button>
+</form>
+{% endblock %}

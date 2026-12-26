@@ -1,0 +1,12 @@
+{% extends "layout.html" %}
+{% block title %}{{ title }}{% endblock %}
+{% block content %}
+<ul>
+{% for name in names %}
+<li><a href="{{ address(kind, name) }}">{{ name }}</a></li>
+{% else %}
+<li>None yet</li>
+{% endfor %}
+</ul>
+{% include "next_page.html" %}
+{% endblock %}

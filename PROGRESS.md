@@ -14,18 +14,12 @@ history. Keep this file short: replace what is out of date, don't add a diary.
 | 5. Functions | Done, reviewed and merged into `main` |
 | 6. Events | Done, reviewed and merged into `main` |
 | 7. Schedules | Done, reviewed and merged into `main` |
-| 8. Console and doc site | Acceptance tests written on `milestone-8-console`, waiting for a human to review them |
+| 8. Console and doc site | Implemented on `milestone-8-console`, waiting for review |
 
 ## Next step
 
-1. Review the acceptance tests for milestone 8: `test_console*.py` and `test_doc_site.py`, the new
-   test at the end of `test_installation.py`, and the helpers in `conftest.py`. Also review the
-   decisions that `SPEC.md` marks as proposed.
-2. Once they are approved, implement the milestone until `make check` passes. Jinja2,
-   python-multipart, MkDocs and Playwright are approved. The first two aren't in `pyproject.toml`
-   yet, because nothing uses them.
-   The acceptance job on GitHub took 12 minutes before this milestone and may take 20. The new tests
-   add about 6, so split the job first.
+Review and merge milestone 8. It is the last one in `SPEC.md`, so v1 is then complete. What comes
+after it hasn't been decided.
 
 ## Known gaps
 
@@ -43,7 +37,9 @@ history. Keep this file short: replace what is out of date, don't add a diary.
 - Some IAM error codes have not been checked against real AWS. See "Decisions made" in `SPEC.md`.
 - The limit on functions counts them, not their memory. Ten large ones can still use up a small
   machine's memory.
-- Failed events are kept for ever, and can't be tried again or removed until milestone 8.
+- Failed events are kept until someone retries or deletes them in the console, and nothing warns that
+  there are any.
+- The console has been tried only in Chromium.
 - Waiting events can keep Invoke from getting a turn, because both share one limit.
 - If functions can't run for a long time, every run of a schedule in that time waits in the queue,
   and they all run afterwards. Only runs missed while the server was down are combined.

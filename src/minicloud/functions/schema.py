@@ -17,4 +17,17 @@ STEPS = [
         modified_at INTEGER NOT NULL
     ) STRICT;
     """,
+    # Milestone 8. Only the latest of each function are kept.
+    """
+    CREATE TABLE invocations (
+        position INTEGER PRIMARY KEY AUTOINCREMENT,
+        function TEXT NOT NULL REFERENCES functions ON DELETE CASCADE,
+        request_id TEXT NOT NULL,
+        failed INTEGER NOT NULL,
+        log BLOB NOT NULL,
+        -- In milliseconds
+        ended_at INTEGER NOT NULL
+    ) STRICT;
+    CREATE INDEX invocations_by_function ON invocations (function);
+    """,
 ]

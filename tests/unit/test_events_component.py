@@ -21,8 +21,8 @@ import pytest
 
 from minicloud import events, storage
 from minicloud.__main__ import main
-from minicloud.events import Events, failed_events
-from minicloud.events.queue import Queue, QueuedEvent
+from minicloud.events import EventNotFound, Events, failed_events
+from minicloud.events.queue import NewEvent, Queue, QueuedEvent
 from minicloud.functions import Functions, FunctionsUnavailable, Outcome
 from minicloud.identity import AccessKey, Identity
 from minicloud.storage import (
@@ -466,3 +466,46 @@ def test_only_schedules_have_keywords(setup: Setup) -> None:
     setup.put(key)
     setup.run(lambda: bool(failed_events(setup.directory / "events")))
     assert setup.functions.keys == [quote_plus(key)] * 3
+
+
+def test_only_failed_events_can_be_retried_or_deleted(setup: Setup) -> None:
+    """Otherwise, one that is waiting could lose its count of attempts, or disappear."""
+    queue = Queue.in_directory(setup.directory / "events")
+    queue.add([NewEvent(name, 1, "function", "{}") for name in ("waiting", "failed")])
+    queue.record_failure("waiting", "error", "log", 60, "{}")
+    for _ in range(3):
+        queue.record_failure("failed", "error", "log", None, "{}")
+
+    for name in ("waiting", "missing"):
+        for change in (queue.retry, queue.delete_failed, queue.get_failed):
+            with pytest.raises(EventNotFound):
+                change(name)
+
+    assert queue.due(10)[0] == []
+    queue.retry("failed")
+    [event] = queue.due(10)[0]
+    assert (event.id, event.attempts) == ("failed", 0)
+    assert queue.failed() == []
+    queue.close()
+
+
+def test_retried_event_does_not_wait_for_the_next_look_at_the_queue(setup: Setup) -> None:
+    setup.functions.finish = lambda: asyncio.sleep(0, FAILURE)
+    setup.put("key")
+
+    async def deliver() -> None:
+        events = setup.events()
+        events.start()
+        async with asyncio.timeout(10):
+            while not (failed := events.failed(limit=1)):
+                await asyncio.sleep(0.01)
+            setup.functions.finish = setup.functions.succeed
+            # From another thread, as in the console.
+            await asyncio.to_thread(events.retry, failed[0].id)
+            while len(setup.functions.keys) < 4:
+                await asyncio.sleep(0.01)
+        await events.stop()
+        events.close()
+
+    asyncio.run(deliver())
+    assert setup.functions.keys == ["key"] * 4
