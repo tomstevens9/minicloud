@@ -15,6 +15,8 @@ from minicloud.storage import (
     BucketNotFound,
     CompletedPart,
     DataDirectoryInUse,
+    InvalidNotifications,
+    Notification,
     ObjectInfo,
     ObjectProperties,
     Storage,
@@ -387,3 +389,54 @@ def test_two_servers_cannot_share_a_data_directory(storage: Storage, tmp_path: P
     """The second would remove the files of the first one's unfinished uploads."""
     with pytest.raises(DataDirectoryInUse):
         Storage(tmp_path)
+
+
+# Notifications
+
+
+def test_event_is_kept_until_it_is_discarded(storage: Storage, tmp_path: Path) -> None:
+    storage.set_notifications("bucket", [Notification("id", "function", prefix="a")])
+    for key in ("a1", "b", "a2"):
+        put(storage, key)
+    storage.delete_objects("bucket", ["a1"])
+
+    first, second = storage.pending_events(10)
+    assert (first.key, second.key) == ("a1", "a2")
+    assert first.number < second.number
+    storage.discard_events([first, second])
+    assert storage.pending_events(10) == []
+    # Numbers are not used again, even when there are no events left.
+    storage.close()
+    again = Storage(tmp_path)
+    put(again, "a3")
+    [third] = again.pending_events(10)
+    again.close()
+    assert third.number > second.number
+
+
+def test_failed_transaction_records_no_event(storage: Storage) -> None:
+    storage.set_notifications("bucket", [Notification("id", "function")])
+    with storage.create_upload("bucket", "key", PROPERTIES) as upload:
+        storage.delete_bucket("bucket")
+        with pytest.raises(BucketNotFound):
+            upload.commit()
+    assert storage.pending_events(10) == []
+
+
+@pytest.mark.parametrize(
+    "notifications",
+    [
+        pytest.param([Notification("id", "function", prefix="%ff")], id="not-UTF-8"),
+        pytest.param([Notification("id", "function", prefix="a" * 1025)], id="long-filter"),
+        pytest.param([Notification("i" * 256, "function")], id="long-ID"),
+        pytest.param(
+            [Notification(str(n), "function", prefix=f"{n:03}") for n in range(101)], id="too-many"
+        ),
+    ],
+)
+def test_impossible_notifications_are_refused(
+    storage: Storage, notifications: list[Notification]
+) -> None:
+    with pytest.raises(InvalidNotifications):
+        storage.set_notifications("bucket", notifications)
+    assert storage.get_notifications("bucket") == []

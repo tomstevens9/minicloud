@@ -33,8 +33,10 @@ async def put_object(call: Call) -> Response:
     """https://docs.aws.amazon.com/AmazonS3/latest/API/API_PutObject.html"""
     keep_crc32 = call.header("x-amz-checksum-crc32") is not None
     properties = object_properties(call, keep_crc32=keep_crc32)
+    origin = await call.origin()
     digests = await receive_upload(
-        call, lambda size: call.storage.create_upload(call.bucket, call.key, properties, size)
+        call,
+        lambda size: call.storage.create_upload(call.bucket, call.key, properties, size, origin),
     )
     headers = {"ETag": f'"{digests.md5}"'}
     if keep_crc32:

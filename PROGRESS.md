@@ -12,13 +12,16 @@ history. Keep this file short: replace what is out of date, don't add a diary.
 | 3. Identity | Done, reviewed and merged into `main` |
 | 4. Deployment | Done, reviewed and merged into `main` |
 | 5. Functions | Done, reviewed and merged into `main` |
-| 6. Events | **In progress** on `milestone-6-events`. Acceptance tests approved |
+| 6. Events | Done on `milestone-6-events`, waiting for review and merge |
 | 7. Schedules | Not started |
 | 8. Console and doc site | Not started |
 
 ## Next step
 
-1. Implement milestone 6. A human has approved its acceptance tests and decisions.
+1. Review and merge `milestone-6-events`. A human has approved its acceptance tests and the five
+   decisions in them, but not yet the other additions to `SPEC.md`.
+2. On a new branch, change the current milestone in `CLAUDE.md` to 7. Decide which AWS API to follow
+   for schedules, write the acceptance tests, and stop for a human to review them.
 
 ## Known gaps
 
@@ -34,8 +37,12 @@ history. Keep this file short: replace what is out of date, don't add a diary.
 - AWS says that keys such as `../up` are not valid, but not which error they get. We return
   `InvalidURI`, which has not been checked against real S3.
 - Some IAM error codes have not been checked against real AWS. See "Decisions made" in `SPEC.md`.
-- Nothing limits how many functions run at once, so many invocations together could use up the
-  machine's memory. Milestone 6 adds a limit.
+- The limit on functions counts them, not their memory. Ten large ones can still use up a small
+  machine's memory.
+- Failed events are kept for ever, and can't be tried again or removed until milestone 8.
+- Waiting events can keep Invoke from getting a turn, because both share one limit.
+- A function that takes the whole server down with it is tried again at every start, because
+  interrupted attempts don't count.
 - Bodies of Lambda requests are held in memory before the signature is checked: up to 70 MB for each
   connection, for anyone who knows the ID of an access key.
 - A function whose modules take more than 10 seconds to import always fails. AWS tries again with the

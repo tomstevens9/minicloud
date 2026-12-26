@@ -41,6 +41,10 @@ class PartTooSmall(StorageError):
     pass
 
 
+class InvalidNotifications(StorageError):
+    """The message is meant for the client."""
+
+
 class InsufficientStorage(StorageError):
     """The disk is nearly full."""
 

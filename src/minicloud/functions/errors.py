@@ -29,5 +29,9 @@ class NoSpaceForCode(FunctionsError):
     """Storing the code would leave too little free space on the disk."""
 
 
+class TooManyInvocations(FunctionsError):
+    """As many functions are running as may run at once."""
+
+
 class FunctionsUnavailable(FunctionsError):
     """This machine can't run functions. The message is meant for the person who looks after it."""

@@ -105,7 +105,12 @@ async def complete_multipart_upload(call: Call) -> Response:
     """https://docs.aws.amazon.com/AmazonS3/latest/API/API_CompleteMultipartUpload.html"""
     parts = _parse_parts(await call.read_document())
     info = await run_in_threadpool(
-        call.storage.complete_upload, call.bucket, call.key, call.query["uploadId"], parts
+        call.storage.complete_upload,
+        call.bucket,
+        call.key,
+        call.query["uploadId"],
+        parts,
+        await call.origin(),
     )
     # Encoded as in a URL, so XML can hold it whatever the key is.
     location = f"/{call.bucket}/{quote(call.key)}"

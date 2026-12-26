@@ -33,14 +33,14 @@ from minicloud.functions import (
     NoSpaceForCode,
     RoleNotUsable,
     Settings,
+    TooManyInvocations,
     check_name,
 )
 from minicloud.gateway.errors import LambdaError, RequestError
 from minicloud.gateway.routing import parse_query
 from minicloud.gateway.signature import SignedRequest, authenticate, is_known
-from minicloud.identity import AccessKey, EntityNotFound, Identity, Kind, entity_arn
+from minicloud.identity import ACCOUNT, AccessKey, EntityNotFound, Identity, Kind, entity_arn
 
-_ACCOUNT = "000000000000"
 _PREFIX = "/2015-03-31/functions"
 _LATEST = "$LATEST"
 _ARCHITECTURE = {"aarch64": "arm64"}.get(platform.machine(), platform.machine())
@@ -68,6 +68,7 @@ _FUNCTIONS_ERRORS: dict[type[FunctionsError], str] = {
     FunctionNotFound: "ResourceNotFoundException",
     NoSpaceForCode: "CodeStorageExceededException",
     RoleNotUsable: "AccessDeniedException",
+    TooManyInvocations: "TooManyRequestsException",
 }
 
 # The errors that signatures lead to, which are named after S3's.
@@ -318,7 +319,7 @@ class LambdaApi:
         if operation is _CREATE:
             target = self._new_target(parameters)
         elif operation is _LIST:
-            target = _Target(arn=self._arn(self._region, _ACCOUNT, ""))
+            target = _Target(arn=self._arn(self._region, ACCOUNT, ""))
         else:
             target = self._target(reference, query.get("Qualifier"))
         # ListFunctions isn't about any function, so its permission is for all resources.
@@ -350,7 +351,7 @@ class LambdaApi:
         target = self._target(_text(parameters, "FunctionName"), None)
         if not target.exists_here:
             raise _invalid(
-                f"FunctionName may only name the region {self._region}, the account {_ACCOUNT} "
+                f"FunctionName may only name the region {self._region}, the account {ACCOUNT} "
                 f"and the version {_LATEST}."
             )
         return target
@@ -365,12 +366,12 @@ class LambdaApi:
         if match is None:
             raise _invalid("The function's name or ARN is not valid.")
         region = match["region"] or self._region
-        account = match["account"] or _ACCOUNT
+        account = match["account"] or ACCOUNT
         check_name(match["name"])
         return _Target(
             match["name"],
             self._arn(region, account, match["name"]),
-            (region, account) == (self._region, _ACCOUNT)
+            (region, account) == (self._region, ACCOUNT)
             and {match["qualifier"], qualifier} <= {None, _LATEST},
         )
 
@@ -573,8 +574,11 @@ def describe_error(error: Exception) -> RequestError:
 
 def error_response(error: RequestError) -> Response:
     fault = "User" if error.status < 500 else "Server"
+    body = {"Type": fault, "Message": error.message, "message": error.message}
+    if error.code == "TooManyRequestsException":
+        body["Reason"] = "ConcurrentInvocationLimitExceeded"
     return Response(
-        json.dumps({"Type": fault, "Message": error.message, "message": error.message}),
+        json.dumps(body),
         error.status,
         {**error.headers, "x-amzn-errortype": error.code},
         "application/json",

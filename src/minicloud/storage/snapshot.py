@@ -1,6 +1,6 @@
 """What a backup contains of this component, whether or not a server is running."""
 
-from collections.abc import Iterator
+from collections.abc import Iterator, Mapping
 from contextlib import closing, contextmanager
 from pathlib import Path
 
@@ -30,3 +30,15 @@ def snapshot(directory: Path, scratch: Path) -> Iterator[dict[str, tuple[Path, i
             ).fetchall()
         files = {f"{OBJECTS}/{name}": (directory / OBJECTS / name, size) for name, size in objects}
         yield {DATABASE: (copy, copy.stat().st_size), **files}
+
+
+def newest_event(files: Mapping[str, tuple[Path, int]]) -> int:
+    """The number of the last event that had been recorded when `snapshot` made these files.
+
+    It counts events that have been discarded since they were recorded. 0 if there were none.
+    """
+    copy, _ = files[DATABASE]
+    with closing(Database(copy, schema.STEPS)) as database, database.transaction() as rows:
+        # SQLite keeps this for AUTOINCREMENT.
+        row = rows.execute("SELECT seq FROM sqlite_sequence WHERE name = 'events'").fetchone()
+    return row[0] if row else 0

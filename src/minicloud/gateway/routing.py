@@ -8,7 +8,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from urllib.parse import unquote_to_bytes
 
-from minicloud.gateway import buckets, bulk_delete, listing, multipart, objects
+from minicloud.gateway import buckets, bulk_delete, listing, multipart, notifications, objects
 from minicloud.gateway.call import Call, Operation, check_body_headers
 from minicloud.gateway.errors import S3Error
 
@@ -59,6 +59,20 @@ _LIST_UPLOADS = Operation(
     ),
 )
 _BODY_CHECKSUMS = frozenset({"x-amz-checksum-crc32", "x-amz-sdk-checksum-algorithm"})
+# These have a notification parameter.
+_NOTIFICATION_OPERATIONS = {
+    "GET": Operation(
+        "s3:GetBucketNotification",
+        notifications.get_notifications,
+        query=frozenset({"notification"}),
+    ),
+    "PUT": Operation(
+        "s3:PutBucketNotification",
+        notifications.put_notifications,
+        query=frozenset({"notification"}),
+        headers=_BODY_CHECKSUMS,
+    ),
+}
 _OBJECT_OPERATIONS = {
     "PUT": Operation(
         "s3:PutObject",
@@ -143,6 +157,8 @@ def choose_operation(method: str, target: Target, query: Mapping[str, str]) -> O
     operation: Operation | None = None
     if not target.bucket:
         operation = _LIST_BUCKETS if method == "GET" and not target.key else None
+    elif not target.key and "notification" in query:
+        operation = _NOTIFICATION_OPERATIONS.get(method)
     elif not target.key and method == "GET" and "uploads" in query:
         operation = _LIST_UPLOADS
     elif not target.key and method == "GET":

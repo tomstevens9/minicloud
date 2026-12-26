@@ -496,3 +496,55 @@ def test_iam_request_with_malformed_authorization_is_refused(
     assert status == 400
     [error, _request_id] = parse(body.encode(), "ErrorResponse")
     assert ("Code", "IncompleteSignature") in [(child.name, child.text) for child in error]
+
+
+# Notifications
+
+
+@pytest.mark.parametrize(
+    ("configuration", "expected"),
+    [
+        ("<Event>s3:ObjectCreated:*</Event>", "MalformedXML"),
+        ("<CloudFunction>x</CloudFunction>", "MalformedXML"),
+        ("<Id>a</Id><Id>b</Id>", "MalformedXML"),
+        ("<Surprise/>", "NotImplemented"),
+        ("<Filter><Surprise/></Filter>", "NotImplemented"),
+        ("<Filter><S3Key><FilterRule/></S3Key></Filter>", "MalformedXML"),
+        (
+            # Everything else is there, so that only the second name is wrong.
+            "<CloudFunction>arn:aws:lambda:home-1:000000000000:function:x</CloudFunction>"
+            "<Event>s3:ObjectCreated:*</Event>"
+            "<Filter><S3Key><FilterRule><Name>suffix</Name><Name>prefix</Name><Value>a</Value>"
+            "</FilterRule></S3Key></Filter>",
+            "MalformedXML",
+        ),
+        (
+            "<Filter><S3Key><FilterRule><Name>infix</Name><Value>a</Value></FilterRule></S3Key>"
+            "</Filter>",
+            "InvalidArgument",
+        ),
+        (
+            "<CloudFunction>arn:aws:sns:home-1:000000000000:x</CloudFunction>"
+            "<Event>s3:ObjectCreated:*</Event>",
+            "InvalidArgument",
+        ),
+    ],
+)
+def test_malformed_notifications_are_refused(
+    storage: Storage, configuration: str, expected: str
+) -> None:
+    element = "CloudFunctionConfiguration"
+    body = f"<NotificationConfiguration><{element}>{configuration}</{element}>"
+    status, text = call_signed(
+        storage, "PUT", "/bucket?notification", f"{body}</NotificationConfiguration>".encode()
+    )
+    assert status in (400, 501)
+    assert f"<Code>{expected}</Code>" in text
+
+
+def test_notification_parameter_is_never_ignored(storage: Storage) -> None:
+    """DELETE would otherwise delete the bucket."""
+    for method, path in (("DELETE", "/bucket"), ("PUT", "/bucket/key"), ("POST", "/bucket")):
+        status, _ = call_signed(storage, method, f"{path}?notification")
+        assert status == 501
+    assert stored_keys(storage) == []

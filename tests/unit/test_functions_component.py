@@ -29,6 +29,7 @@ from minicloud.functions import (
     Settings,
     build_image,
 )
+from minicloud.functions.podman import podman
 from minicloud.identity import AccessKey, Identity, Kind
 
 TRUST_POLICY = """{"Version": "2012-10-17", "Statement": {"Effect": "Allow",
@@ -380,3 +381,15 @@ def test_user_ids_are_free(
 
     assert (result.returncode == 0) == (expected is not None), result.stderr
     assert (tmp_path / "subuid").read_text().strip() == (expected or taken.strip())
+
+
+def test_podman_that_cannot_be_started_is_a_problem_with_the_machine(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """As when there is too little memory to start a program. It is not the function's fault."""
+    program = tmp_path / "podman"
+    program.write_text("#!/nonexistent/interpreter\n")
+    program.chmod(0o755)
+    monkeypatch.setenv("PATH", str(tmp_path))
+    with pytest.raises(FunctionsUnavailable, match="could not be started"):
+        asyncio.run(podman("version"))

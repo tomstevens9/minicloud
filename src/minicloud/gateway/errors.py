@@ -117,6 +117,7 @@ _LAMBDA_ERRORS = {
     "ResourceConflictException": 409,
     "ResourceNotFoundException": 404,
     "ServiceException": 500,
+    "TooManyRequestsException": 429,
     "UnrecognizedClientException": 403,
 }
 

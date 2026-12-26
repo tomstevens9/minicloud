@@ -4,6 +4,7 @@ python -m minicloud --data-dir DIR --port PORT
 python -m minicloud backup --data-dir DIR FILE
 python -m minicloud restore --data-dir DIR FILE
 python -m minicloud build-runtime
+python -m minicloud failed-events --data-dir DIR
 """
 
 import asyncio
@@ -16,17 +17,18 @@ import socket
 import sqlite3
 import sys
 import tempfile
-from collections.abc import Sequence
-from contextlib import suppress
+from collections.abc import Iterator, Mapping, Sequence
+from contextlib import contextmanager, suppress
 from pathlib import Path
 from types import FrameType
 
 import uvicorn
 from starlette.types import ASGIApp
 
-from minicloud import functions, identity, storage
-from minicloud.backup import BackupError, back_up, is_unfinished, restore
+from minicloud import events, functions, identity, storage
+from minicloud.backup import BackupError, Snapshot, back_up, is_unfinished, restore
 from minicloud.database import NewerDataDirectory
+from minicloud.events import Events
 from minicloud.functions import Functions, FunctionsUnavailable
 from minicloud.gateway import Gateway
 from minicloud.identity import AccessKey, Identity
@@ -36,6 +38,7 @@ from minicloud.settings import (
     SettingsError,
     load_build_settings,
     load_copy_settings,
+    load_failed_events_settings,
     load_settings,
 )
 from minicloud.storage import DataDirectoryInUse, Storage
@@ -53,6 +56,8 @@ def main() -> None:
         _copy(arguments[0], arguments[1:])
     elif arguments[:1] == ["build-runtime"]:
         _build_runtime(arguments[1:])
+    elif arguments[:1] == ["failed-events"]:
+        _print_failed_events(arguments[1:])
     else:
         _start(arguments)
 
@@ -64,18 +69,38 @@ def _copy(command: str, arguments: Sequence[str]) -> None:
         sys.exit(f"minicloud: {error}")
     try:
         if command == "backup":
-            components = {
-                "storage": storage.snapshot,
-                "identity": identity.snapshot,
-                "functions": functions.snapshot,
-            }
-            back_up(settings.data_dir, settings.file, components, settings.min_free)
+            back_up(settings.data_dir, settings.file, _snapshots(), settings.min_free)
         else:
             restore(settings.data_dir, settings.file)
     except NewerDataDirectory:
         sys.exit(f"minicloud: {settings.data_dir} was written by a newer version of minicloud")
     except (BackupError, OSError, sqlite3.Error) as error:
         sys.exit(f"minicloud: {error}")
+
+
+def _snapshots() -> dict[str, Snapshot]:
+    """How to copy each component, in this order."""
+    newest_event = 0
+
+    @contextmanager
+    def of_storage(directory: Path, scratch: Path) -> Iterator[Mapping[str, tuple[Path, int]]]:
+        nonlocal newest_event
+        with storage.snapshot(directory, scratch) as files:
+            newest_event = storage.newest_event(files)
+            yield files
+
+    @contextmanager
+    def of_events(directory: Path, scratch: Path) -> Iterator[Mapping[str, tuple[Path, int]]]:
+        with events.snapshot(directory, scratch, newest_event) as files:
+            yield files
+
+    return {
+        "storage": of_storage,
+        "identity": identity.snapshot,
+        "functions": functions.snapshot,
+        # After storage. See the documentation of events.snapshot.
+        "events": of_events,
+    }
 
 
 def _build_runtime(arguments: Sequence[str]) -> None:
@@ -85,6 +110,36 @@ def _build_runtime(arguments: Sequence[str]) -> None:
     except FunctionsUnavailable as error:
         sys.exit(f"minicloud: {error}")
     print("built the image" if built else "there is an image already")
+
+
+def _print_failed_events(arguments: Sequence[str]) -> None:
+    data_dir = load_failed_events_settings(arguments)
+    try:
+        failed = events.failed_events(data_dir / "events")
+    except NewerDataDirectory:
+        sys.exit(f"minicloud: {data_dir} was written by a newer version of minicloud")
+    except FileNotFoundError as error:
+        sys.exit(
+            f"minicloud: {error.filename} is missing. Either {data_dir} is not a data directory, "
+            "or this version of the server has not been started on it"
+        )
+    except (OSError, sqlite3.Error) as error:
+        sys.exit(f"minicloud: {error}")
+    for event in failed:
+        print(
+            json.dumps(
+                {
+                    "id": event.id,
+                    "function": event.function,
+                    "attempts": event.attempts,
+                    "queued_at": event.queued_at.isoformat(timespec="milliseconds"),
+                    "failed_at": event.failed_at.isoformat(timespec="milliseconds"),
+                    "error": event.error,
+                    "log": event.log,
+                    "event": json.loads(event.payload),
+                }
+            )
+        )
 
 
 def _start(arguments: Sequence[str]) -> None:
@@ -113,6 +168,10 @@ def _start(arguments: Sequence[str]) -> None:
                 settings.region,
                 runtime_dir / "api",
                 settings.min_free,
+                settings.max_functions,
+            )
+            queue = Events(
+                settings.data_dir / "events", objects, code, settings.region, settings.retry_delay
             )
         except DataDirectoryInUse:
             sys.exit(f"minicloud: another server is already using {settings.data_dir}")
@@ -126,8 +185,8 @@ def _start(arguments: Sequence[str]) -> None:
         ]
         management_socket = _listen(settings.host, settings.management_port)
         gateway = Gateway(users, objects, code, settings.region)
-        management = Management([objects.check, users.check, code.check])
-        asyncio.run(_serve(code, (gateway, api_sockets), (management, [management_socket])))
+        management = Management([objects.check, users.check, code.check, queue.check])
+        asyncio.run(_serve(code, queue, (gateway, api_sockets), (management, [management_socket])))
     finally:
         shutil.rmtree(runtime_dir, ignore_errors=True)
 
@@ -171,8 +230,26 @@ def _listen_for_functions(path: Path) -> socket.socket:
     return listener
 
 
+class _ApiServer(uvicorn.Server):
+    """Delivers events for as long as it can answer the functions that they start."""
+
+    def __init__(self, config: uvicorn.Config, events: Events) -> None:
+        super().__init__(config)
+        self._events = events
+
+    async def startup(self, sockets: list[socket.socket] | None = None) -> None:
+        await super().startup(sockets)
+        self._events.start()
+
+    async def shutdown(self, sockets: list[socket.socket] | None = None) -> None:
+        # First, because functions fail without the API, and that would count as an attempt.
+        await self._events.stop()
+        await super().shutdown(sockets)
+
+
 async def _serve(
     functions: Functions,
+    events: Events,
     gateway: tuple[ASGIApp, list[socket.socket]],
     management: tuple[ASGIApp, list[socket.socket]],
 ) -> None:
@@ -181,8 +258,8 @@ async def _serve(
         # Shorter in total than most supervisors wait before killing a process. When told to stop,
         # uvicorn stops the last one first, which then passes the signal on to the other.
         await asyncio.gather(
-            _server(gateway[0], stop_within=5).serve(gateway[1]),
-            _server(management[0], stop_within=1).serve(management[1]),
+            _ApiServer(_config(gateway[0], stop_within=5), events).serve(gateway[1]),
+            uvicorn.Server(_config(management[0], stop_within=1)).serve(management[1]),
         )
     finally:
         await _remove_containers(functions)
@@ -196,19 +273,17 @@ async def _remove_containers(functions: Functions) -> None:
         _log.warning(json.dumps({"warning": "could not remove containers", "error": repr(error)}))
 
 
-def _server(app: ASGIApp, *, stop_within: int) -> uvicorn.Server:
-    return uvicorn.Server(
-        uvicorn.Config(
-            app,
-            lifespan="off",
-            ws="none",
-            log_config=None,
-            log_level="warning",
-            access_log=False,
-            proxy_headers=False,
-            server_header=False,
-            timeout_graceful_shutdown=stop_within,
-        )
+def _config(app: ASGIApp, *, stop_within: int) -> uvicorn.Config:
+    return uvicorn.Config(
+        app,
+        lifespan="off",
+        ws="none",
+        log_config=None,
+        log_level="warning",
+        access_log=False,
+        proxy_headers=False,
+        server_header=False,
+        timeout_graceful_shutdown=stop_within,
     )
 
 

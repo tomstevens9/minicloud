@@ -28,6 +28,7 @@ from minicloud.storage import (
     InsufficientStorage,
     InvalidBucketName,
     InvalidKey,
+    InvalidNotifications,
     KeyTooLong,
     MetadataTooLarge,
     ObjectNotFound,
@@ -83,6 +84,7 @@ class Gateway:
         self._identity = identity
         self._lambda = lambda_api.LambdaApi(identity, functions, region)
         self._storage = storage
+        self._functions = functions
         self._region = region
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
@@ -133,7 +135,7 @@ class Gateway:
                 return await iam.respond(request, signed, self._identity, self._region, request_id)
             if service == "lambda":
                 return await self._lambda.respond(request, signed, request_id)
-            return await self._respond_as_s3(request, signed, service)
+            return await self._respond_as_s3(request, signed, service, request_id)
         except FunctionsUnavailable as error:
             # The client can't do anything about this, so the reason is for the log.
             entry["exception"] = str(error)
@@ -159,7 +161,7 @@ class Gateway:
         return Response(body, described.status, described.headers, "application/xml")
 
     async def _respond_as_s3(
-        self, request: Request, signed: SignedRequest, service: str
+        self, request: Request, signed: SignedRequest, service: str, request_id: str
     ) -> Response:
         caller = await run_in_threadpool(
             authenticate, signed, self._identity, self._region, datetime.now(UTC)
@@ -176,7 +178,16 @@ class Gateway:
         ):
             raise S3Error("AccessDenied")
         call = Call(
-            self._storage, self._region, request, target.bucket, target.key, query, is_allowed
+            self._storage,
+            self._functions,
+            self._region,
+            request,
+            target.bucket,
+            target.key,
+            query,
+            is_allowed,
+            request_id,
+            functools.partial(self._identity.principal_id, caller),
         )
         check_headers(call, operation)
         return await operation.handle(call)
@@ -186,6 +197,8 @@ def _describe_error(error: Exception) -> RequestError:
     """What S3 says about an error."""
     if isinstance(error, RequestError):
         return error
+    if isinstance(error, InvalidNotifications):
+        return S3Error("InvalidArgument", str(error))
     if isinstance(error, StorageError):
         return S3Error(_STORAGE_ERRORS[type(error)])
     return S3Error("InternalError")

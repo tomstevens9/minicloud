@@ -165,3 +165,17 @@ def test_simultaneous_requests_cannot_exceed_the_limits(identity: Identity) -> N
 
     with ThreadPoolExecutor(8) as pool:
         assert sum(pool.map(attempt, range(16))) == 1 + 20
+
+
+def test_principal_ids(identity: Identity) -> None:
+    trust = """{"Version": "2012-10-17", "Statement": {"Effect": "Allow",
+        "Principal": {"Service": "lambda.amazonaws.com"}, "Action": "sts:AssumeRole"}}"""
+    role = identity.create_role("role", trust)
+    user = identity.get_entity(Kind.USER, "alice")
+    key, _ = identity.create_access_key("alice")
+
+    assert identity.principal_id(ADMIN) == "000000000000"
+    assert identity.principal_id(key) == user.id
+    assert identity.principal_id(identity.start_session("role")) == role.id
+    identity.delete_access_key("alice", key.id)
+    assert identity.principal_id(key) == ""

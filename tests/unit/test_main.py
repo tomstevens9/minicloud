@@ -4,10 +4,12 @@ import itertools
 import json
 import os
 import socket
+import sqlite3
 import stat
 import subprocess
 import sys
 import time
+from contextlib import closing
 from pathlib import Path
 
 import pytest
@@ -57,7 +59,7 @@ def test_files_are_private_and_every_log_line_is_structured(tmp_path: Path) -> N
     assert line["level"] == "WARNING"
 
 
-def _send(port: int, data: bytes) -> bytes:
+def _send(port: int, data: bytes, answer_within: float = 5) -> bytes:
     """Wait for the server to start, send it some bytes, and return the answer."""
     deadline = time.monotonic() + 15
     while True:
@@ -69,6 +71,7 @@ def _send(port: int, data: bytes) -> bytes:
                 raise
             time.sleep(0.05)
     with connection:
+        connection.settimeout(answer_within)
         connection.sendall(data)
         return connection.recv(1000)
 
@@ -182,3 +185,31 @@ def test_server_starts_with_an_unusual_runtime_directory(tmp_path: Path, variabl
 
     assert response.startswith(b"HTTP/1.1 400 "), output
     assert process.returncode == 0
+
+
+def test_server_that_cannot_use_the_queue_of_events_is_unhealthy(tmp_path: Path) -> None:
+    with socket.socket() as unused:
+        unused.bind(("127.0.0.1", 0))
+        port = unused.getsockname()[1]
+    options = ["--data-dir", str(tmp_path / "data"), "--port", "0", "--management-port", str(port)]
+    process = subprocess.Popen(
+        [sys.executable, "-m", "minicloud", *options],
+        env=os.environ
+        | {
+            "MINICLOUD_ADMIN_ACCESS_KEY_ID": "admin",
+            "MINICLOUD_ADMIN_SECRET_ACCESS_KEY": "secret",
+        },
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+    )
+    request = b"GET /health HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n"
+    try:
+        assert _send(port, request).startswith(b"HTTP/1.1 200 ")
+        path = tmp_path / "data" / "events" / "metadata.sqlite3"
+        with closing(sqlite3.connect(path, isolation_level=None)) as other:
+            other.execute("BEGIN EXCLUSIVE")
+            # Longer than the server waits for a locked database.
+            assert _send(port, request, answer_within=20).startswith(b"HTTP/1.1 503 ")
+    finally:
+        process.terminate()
+        process.wait(timeout=15)
