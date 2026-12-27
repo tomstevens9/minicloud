@@ -18,7 +18,8 @@ history. Keep this file short: replace what is out of date, don't add a diary.
 
 ## Next step
 
-Every milestone in `SPEC.md` is done, so v1 is complete. What comes after it hasn't been decided.
+v1 is complete. Milestone 9, OpenTofu, is drafted in `SPEC.md` and waits for approval. Once it is
+approved, make it the current milestone in `CLAUDE.md` and write its acceptance tests.
 
 ## Known gaps
 

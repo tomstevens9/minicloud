@@ -135,6 +135,57 @@ Object contents are untrusted. They are always downloaded, never displayed, so t
 
 **Done when:** each task above works in a real browser. A user sees and does only what their policies allow, and is signed out when their access key is deleted. An uploaded HTML file doesn't run, and a forged cross-site request is refused. The doc site builds from a clean checkout with every page included, and the build fails on a broken internal link.
 
+## After v1
+
+Milestones here follow the same rules, but v1 is complete without them.
+
+### 9. OpenTofu
+
+**Draft, not yet approved.**
+
+Manage buckets, users, roles, functions and schedules with OpenTofu and the unmodified `hashicorp/aws` provider, and keep OpenTofu's state in a bucket.
+
+Resources:
+
+- `aws_s3_bucket`, `aws_s3_object` and `aws_s3_bucket_notification`.
+- `aws_iam_user`, `aws_iam_access_key`, `aws_iam_user_policy`, `aws_iam_role` and `aws_iam_role_policy`.
+- `aws_lambda_function`, with its code in a local zip file.
+- `aws_scheduler_schedule`.
+
+New operations:
+
+- UpdateAssumeRolePolicy. The new policy follows the same rules as in CreateRole and takes effect immediately.
+- UpdateFunctionConfiguration, for the handler, role, timeout, memory and environment variables. Settings that are left out keep their values. A new role needs `iam:PassRole` and must trust Lambda, as in CreateFunction. An invocation that has started keeps the settings it started with.
+- PutObject with `If-None-Match: *`, which writes only if the key doesn't exist, and otherwise returns 412 `PreconditionFailed`. OpenTofu locks its state with it, so of several simultaneous writers exactly one may succeed.
+- PutObject with a SHA-256 checksum, verified before the write is acknowledged.
+
+Operations that only report what this server doesn't have:
+
+- ListAttachedRolePolicies, ListInstanceProfilesForRole and ListGroupsForUser return empty lists.
+- ListVersionsByFunction returns only `$LATEST`.
+- GetFunctionCodeSigningConfig reports that there is none.
+
+Settings accepted only with the value that asks for what happens anyway. Any other value is still refused:
+
+- CreateBucket with the ACL `private`, and PutObject with the storage class `STANDARD`.
+- CreateUser and CreateRole with the path `/`, and CreateRole with a `MaxSessionDuration` of 3600, which is then also returned.
+- The query parameter `x-id`, when it names the operation that the rest of the request asks for.
+
+Documentation: a guide with a complete configuration. It must say that:
+
+- the server needs `MINICLOUD_REGION` set to the name of a real AWS region, because the provider doesn't work with `home-1`;
+- changing the region of a server in use changes its ARNs, so policies that name the old region stop matching;
+- the state contains secrets in plain text, such as the secrets of access keys, so only those who may see them should be able to read its bucket.
+
+Not included: tags, managed policies, STS, bucket settings such as versioning, `force_destroy`, and state locking with DynamoDB. Modules written for AWS that need these won't work.
+
+Tests: `boto3` tests cover each operation and setting above, as in every milestone. OpenTofu tests come on top, with fixed versions of OpenTofu and the provider. They need a change to the rule in `CLAUDE.md` that acceptance tests use `boto3`. Two approved cases expect operations of this milestone to be refused, and a human must agree to remove them:
+
+- `conditional` in `test_upload_with_unsupported_setting_changes_nothing`, in `test_unsupported.py`.
+- `UpdateFunctionConfiguration`, in the list of unsupported requests in `test_functions.py`.
+
+**Done when:** the setup of the finish line, written as an OpenTofu configuration with its state in a bucket, is created by one `tofu apply`, and an uploaded image then gets its thumbnail. A second `tofu plan` shows no changes, also after the server is restarted. Changing a function's timeout, its code and a role's trust policy updates them in place. While one `tofu apply` holds the lock, another is refused. `tofu destroy` removes everything it created.
+
 ## Out of scope for v1
 
 Hosting long-running services, editing users, policies or functions in the console, dashboards and metrics, multiple machines, multiple accounts, HTTPS, presigned URLs, bucket policies and ACLs, versioning, encryption settings, policy conditions, managed policies, function versions and layers, warm containers, and languages other than Python.
@@ -196,6 +247,13 @@ Observed from `boto3` 1.45.8 against a plain HTTP endpoint on `localhost`:
 - `download_file` fetches large objects as several ranges, each with `If-Match` set to the ETag from HeadObject.
 - IAM uses form-encoded POST requests. Lambda uses REST paths with JSON.
 - IAM requests don't send `X-Amz-Content-SHA256`, but the signature still covers the body's SHA-256. The server must read the whole body before it can check the signature, so its size is limited.
+
+Observed from OpenTofu 1.13.13 with version 6.75.0 of the `hashicorp/aws` provider:
+
+- With the region `home-1`, the provider signs IAM and Lambda requests for `us-east-1`, and refuses ARNs that contain `home-1`. With `eu-west-2` or `us-east-1`, it signs them for that region.
+- S3 requests for objects have an `x-id` query parameter, such as `x-id=PutObject`.
+- After creating a bucket, the provider reads its policy, ACL, versioning, encryption and similar settings. It accepts `NotImplemented` as the answer to all of them. For IAM and Lambda, it doesn't.
+- State is uploaded with `x-amz-checksum-sha256`, unless `skip_s3_checksum` is set. With `use_lockfile`, the lock is an object written with `If-None-Match`.
 
 Signature Version 4 needs the original secret key, so access keys can't be stored as hashes. Restrict the data directory to the server's user.
 
