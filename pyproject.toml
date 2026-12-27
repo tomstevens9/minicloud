@@ -13,7 +13,7 @@ dependencies = [
 [dependency-groups]
 dev = [
     "boto3",
-    "boto3-stubs[ecr,iam,lambda,rds,s3,scheduler,ssm]",
+    "boto3-stubs[ecr,ecs,iam,lambda,rds,s3,scheduler,ssm]",
     "mypy",
     # For functions in the tests, because it is pure Python.
     "pg8000",
