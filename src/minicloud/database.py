@@ -34,6 +34,14 @@ class Database:
         with self.transaction():
             pass
 
+    def empty_log(self) -> None:
+        """Remove what was deleted from SQLite's log too, which otherwise keeps it for long.
+
+        If a backup is reading the log for more than a few seconds, this does nothing.
+        """
+        with self._lock:
+            self._connection.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchone()
+
     @contextmanager
     def transaction(self) -> Iterator[sqlite3.Connection]:
         """Everything in the block is stored durably when it ends, or nothing if it raises."""

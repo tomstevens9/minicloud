@@ -2,8 +2,10 @@
 
 import json
 import re
+import sqlite3
 import time
 from collections.abc import Sequence
+from contextlib import suppress
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -99,6 +101,7 @@ class Parameters:
                 "WHERE name = ? RETURNING version",
                 (value, secret, description, time.time_ns() // 1_000_000, name),
             ).fetchone()
+        self._forget_old_values()
         return int(version)
 
     def get(self, name: str) -> Parameter:
@@ -128,6 +131,12 @@ class Parameters:
         with self._database.transaction() as rows:
             if not rows.execute("DELETE FROM parameters WHERE name = ?", (name,)).rowcount:
                 raise ParameterNotFound(f"There is no parameter {name}.")
+        self._forget_old_values()
+
+    def _forget_old_values(self) -> None:
+        # The change is already stored, so it hasn't failed if this does. The next one tries again.
+        with suppress(sqlite3.OperationalError):
+            self._database.empty_log()
 
 
 def _check_value(value: str) -> None:
