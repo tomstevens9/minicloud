@@ -16,7 +16,7 @@ history. Keep this file short: replace what is out of date, don't add a diary.
 | 7. Schedules | Done, reviewed and merged into `main` |
 | 8. Console and doc site | Done, reviewed and merged into `main` |
 | 9. OpenTofu and Terraform | Done, reviewed and merged into `main` |
-| 10. Databases | Built, in review |
+| 10. Databases | Done, reviewed and merged into `main` |
 | 11. Parameters | Specified in `SPEC.md`, not started |
 | 12. Image registry | Specified in `SPEC.md`, not started |
 | 13. Services | Specified in `SPEC.md`, not started |
@@ -24,8 +24,8 @@ history. Keep this file short: replace what is out of date, don't add a diary.
 
 ## Next step
 
-Milestone 11, parameters, comes after milestone 10 is merged. The acceptance tests of milestone 10 were
-not reviewed by a human before the implementation, so that review is still owed.
+Milestone 11, parameters. The acceptance tests of milestone 10 were not reviewed by a human before the
+implementation, so that review is still owed.
 
 Milestones 11 to 14 let recipe-store run in Mini cloud. "Gap analysis" in `SPEC.md` says why each is
 needed, and why Home Assistant, UpSnap and Omada stay outside.
@@ -88,6 +88,10 @@ been fixed. What the server itself lacks belongs in "Known gaps".
   them finish. A bug hid in that difference during milestone 10, and nearly all tests use SIGTERM.
 - **The `review-branch` skill compares with `main`,** but the local `main` isn't updated when a pull
   request is merged. The diff then has older changes in it. `origin/main` would be right.
+- **`test_database_installation.py` failed once in CI** (27 December 2026): a new database accepted no
+  clients for a minute. The cause isn't known. A slow disk is likely, because creating a database then
+  waited for everything on the machine to be written, which it no longer does. If it happens again,
+  the test now shows the server's log.
 
 ## Working on this machine
 

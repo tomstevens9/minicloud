@@ -70,7 +70,7 @@ def rds(machine: str, action: str, **parameters: str) -> str:
 
 
 def query(machine: str, statement: str) -> str:
-    """What a statement prints, once the database is there to ask."""
+    """What a statement prints, once the database is there to ask. If it never is, say why."""
     return run(
         machine,
         f"export PGPASSWORD={PASSWORD}\n"
@@ -79,7 +79,8 @@ def query(machine: str, statement: str) -> str:
         " > /dev/null 2>&1 && break\n"
         "  sleep 0.5\n"
         "done\n"
-        "psql --host 127.0.0.1 --username master --no-align --tuples-only postgres <<'END'\n"
+        "psql --host 127.0.0.1 --username master --no-align --tuples-only postgres <<'END'"
+        " || { journalctl --unit minicloud --no-pager --lines 50; exit 1; }\n"
         f"{statement}\n"
         "END\n",
     ).strip()

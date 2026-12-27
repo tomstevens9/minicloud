@@ -46,13 +46,15 @@ flock 9 & wait $!
 cd {_FILES}
 """
 
-# RDS uses this locale too. The group is allowed to read the files.
+# RDS uses this locale too. The group is allowed to read the files. initdb flushes them to the disk
+# itself. After that, only the new name is left to flush. `sync` without a file would wait for
+# everything that any program on the machine has written.
 _INITIALISE = f"""{_LOCK}
 rm -rf {DATA} {UNFINISHED}
 initdb --username={ADMIN} --allow-group-access --encoding=UTF8 --locale=en_US.UTF-8 \\
     --pgdata={UNFINISHED} > /dev/null
 mv {UNFINISHED} {DATA}
-sync
+sync .
 """
 
 _UNPACK = f"""{_LOCK}
@@ -60,8 +62,9 @@ rm -rf {DATA} {UNFINISHED}
 trap 'rm -rf {UNFINISHED}' EXIT
 mkdir --mode=750 {UNFINISHED}
 tar --extract --preserve-permissions --file={BACKUP} --directory={UNFINISHED}
+initdb --sync-only --pgdata={UNFINISHED} > /dev/null
 mv {UNFINISHED} {DATA}
-sync
+sync .
 """
 
 # Only processes in this container that run as PostgreSQL's user can be the admin. Everyone else
