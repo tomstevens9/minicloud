@@ -20,6 +20,7 @@ Work is finished only when `make check` passes. If it can't pass, say so and sho
 - Acceptance tests use real `boto3` clients against a real running server. No mocks, and no special client settings to work around our bugs.
 - Don't use `botocore`, `moto`, LocalStack or similar in `src/`. Sharing code with the client would hide mistakes.
 - Check AWS's documentation for API behaviour instead of relying on memory.
+- All new work must also be compatible with Terraform and OpenTofu, through the unmodified `hashicorp/aws` provider. `boto3` working isn't enough: the provider sends other parameters and reads back more. See "Requirements for every milestone" in `SPEC.md`.
 - Components use each other only through their public interfaces.
 - Don't silence a check with `noqa`, `type: ignore` or a config change without asking.
 - Ask before adding a runtime dependency or going beyond the current milestone.

@@ -37,6 +37,7 @@ This must pass from a clean checkout, and still pass after the server is restart
 ## Requirements for every milestone
 
 - **Compatibility:** AWS's documentation and `boto3`'s behaviour are the reference. Any deliberate difference is listed under "Differences from AWS".
+- **Terraform and OpenTofu:** from milestone 9 on, everything that can be managed through the AWS APIs also works with both, through the unmodified `hashicorp/aws` provider. For each resource that a milestone adds or changes, create, update and destroy work, and a second plan shows no changes. A milestone that adds an API lists the provider's resources it supports. Anything the provider needs but we leave out is listed under "Differences from AWS".
 - **Errors:** return AWS's error code and HTTP status, so `boto3` raises the usual exception.
 - **Authentication:** on the API port, Signature Version 4 in the `Authorization` header. Reject unsigned requests, bad signatures and clocks more than 15 minutes out.
 - **Durability:** an acknowledged write survives killing the process. A failed or interrupted write never leaves a partial object visible.
