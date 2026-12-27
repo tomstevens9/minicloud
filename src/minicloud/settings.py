@@ -24,6 +24,8 @@ class Settings:
     """How many bytes of the disk uploads must leave free."""
     max_functions: int
     """How many functions may run at once."""
+    max_database_memory: int
+    """In MiB, for all running databases together."""
     retry_delay: int
     """In seconds, after the first failed attempt to deliver an event."""
     region: str
@@ -66,11 +68,14 @@ def load_build_settings(arguments: Sequence[str]) -> bool:
     """Whether the build-runtime command should replace an image that exists already."""
     parser = argparse.ArgumentParser(
         prog="minicloud build-runtime",
-        description="Build the container image that functions run in, unless there is one. "
+        description="Build the container images that functions and databases run in, unless "
+        "they exist. "
         "Run this as the server's user. It needs Podman and the internet.",
     )
     parser.add_argument(
-        "--update", action="store_true", help="build it again, with the newest version of Python"
+        "--update",
+        action="store_true",
+        help="build them again, with the newest versions of Python and PostgreSQL",
     )
     update: bool = parser.parse_args(arguments).update
     return update
@@ -92,8 +97,8 @@ def load_settings(arguments: Sequence[str], environment: Mapping[str, str]) -> S
     parser = argparse.ArgumentParser(
         prog="minicloud",
         description="Start the server. To copy its data, see `backup --help` and `restore --help`. "
-        "To prepare it for functions, see `build-runtime --help`. To see the events that functions "
-        "failed to handle, see `failed-events --help`.",
+        "To prepare it for functions and databases, see `build-runtime --help`. To see the events "
+        "that functions failed to handle, see `failed-events --help`.",
     )
     parser.add_argument("--data-dir", type=Path, required=True, help="where everything is stored")
     parser.add_argument("--host", default="127.0.0.1", help="address to listen on")
@@ -114,6 +119,12 @@ def load_settings(arguments: Sequence[str], environment: Mapping[str, str]) -> S
         "--max-functions", type=int, default=10, help="how many functions may run at once"
     )
     parser.add_argument(
+        "--max-database-memory",
+        type=int,
+        default=2048,
+        help="how many MiB of memory all running databases may have together",
+    )
+    parser.add_argument(
         "--retry-delay",
         type=int,
         default=60,
@@ -124,6 +135,8 @@ def load_settings(arguments: Sequence[str], environment: Mapping[str, str]) -> S
     min_free = _min_free(options)
     if options.max_functions < 1:
         raise SettingsError("--max-functions must be at least 1")
+    if options.max_database_memory < 0:
+        raise SettingsError("--max-database-memory can't be negative")
     if not 1 <= options.retry_delay <= _MAX_RETRY_DELAY:
         raise SettingsError(f"--retry-delay must be from 1 to {_MAX_RETRY_DELAY}")
 
@@ -141,6 +154,7 @@ def load_settings(arguments: Sequence[str], environment: Mapping[str, str]) -> S
         management_port=options.management_port,
         min_free=min_free,
         max_functions=options.max_functions,
+        max_database_memory=options.max_database_memory,
         retry_delay=options.retry_delay,
         region=region,
         docs_dir=options.docs_dir,

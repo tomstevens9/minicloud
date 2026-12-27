@@ -32,8 +32,8 @@ from minicloud.functions import (
     Settings,
     build_image,
 )
-from minicloud.functions.podman import podman
 from minicloud.identity import AccessKey, Identity, Kind
+from minicloud.podman import PodmanUnavailable, podman
 
 TRUST_POLICY = """{"Version": "2012-10-17", "Statement": {"Effect": "Allow",
     "Principal": {"Service": "lambda.amazonaws.com"}, "Action": "sts:AssumeRole"}}"""
@@ -65,7 +65,9 @@ def identity(tmp_path: Path) -> Iterator[Identity]:
 
 @pytest.fixture
 def functions(tmp_path: Path, identity: Identity) -> Iterator[Functions]:
-    functions = Functions(tmp_path / "functions", identity, "home-1", tmp_path / "api")
+    functions = Functions(
+        tmp_path / "functions", identity, "home-1", tmp_path / "api", tmp_path / "databases"
+    )
     yield functions
     functions.close()
 
@@ -187,7 +189,12 @@ def test_code_with_too_many_files_is_refused(functions: Functions) -> None:
 def test_code_is_refused_when_the_disk_is_nearly_full(identity: Identity, tmp_path: Path) -> None:
     free = shutil.disk_usage(tmp_path).free
     functions = Functions(
-        tmp_path / "full", identity, "home-1", tmp_path / "api", min_free=free * 2
+        tmp_path / "full",
+        identity,
+        "home-1",
+        tmp_path / "api",
+        tmp_path / "databases",
+        min_free=free * 2,
     )
 
     with pytest.raises(NoSpaceForCode):
@@ -219,7 +226,7 @@ def test_leftover_code_is_removed_at_startup(
     (directory / "code" / "leftover").write_text("")
     (directory / "unpacked" / known.name / "main.py").write_text("damaged by a power cut")
 
-    Functions(directory, identity, "home-1", tmp_path / "api").close()
+    Functions(directory, identity, "home-1", tmp_path / "api", tmp_path / "databases").close()
 
     assert list((directory / "code").iterdir()) == [known]
     # It is unpacked again when it is needed.
@@ -455,5 +462,5 @@ def test_podman_that_cannot_be_started_is_a_problem_with_the_machine(
     program.write_text("#!/nonexistent/interpreter\n")
     program.chmod(0o755)
     monkeypatch.setenv("PATH", str(tmp_path))
-    with pytest.raises(FunctionsUnavailable, match="could not be started"):
+    with pytest.raises(PodmanUnavailable, match="could not be started"):
         asyncio.run(podman("version"))

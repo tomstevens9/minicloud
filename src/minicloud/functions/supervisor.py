@@ -3,7 +3,7 @@
 It is given to Python as text, so that the image has nothing that depends on the server's version.
 It starts worker.py, which runs the handler, in a process of its own. That may do anything, so this
 one watches it: it stops the handler after the timeout, keeps the end of its log, and connects the
-container to the server's API.
+container to the server's API and databases.
 
 The first line of the standard input is JSON, and the rest is the event. The first line of the
 standard output is JSON too, and the rest is what the handler returned or the error it ended with.
@@ -16,7 +16,6 @@ import json
 import os
 import selectors
 import signal
-import socket
 import sys
 import threading
 import time
@@ -42,7 +41,7 @@ def main() -> None:
     if not _limits_apply(settings["memory"]):
         _answer({"limited": False})
         return
-    _connect_to_api(settings["api_socket"], settings["api_port"])
+    _connect(settings["api_socket"], settings["api_port"], settings["database_sockets"])
     failed, payload, log = _Run(settings, event).finish()
     answer = {"limited": True, "failed": failed, "log": base64.b64encode(log).decode()}
     _answer(answer, payload)
@@ -193,26 +192,45 @@ def _copy_high(descriptor: int) -> int:
     return fcntl.fcntl(descriptor, fcntl.F_DUPFD_CLOEXEC, 100)
 
 
-# The container has no network, but its own programs can connect to each other. boto3 can't use a
-# Unix socket, so this listens on a port and passes everything on. It has one thread for all
-# connections, because threads count towards the function's limit on processes.
+# The container has no network, but its own programs can connect to each other. boto3 and most
+# database clients can't use the server's Unix sockets, so this listens on ports and passes
+# everything on. It has one thread for all connections, because threads count towards the function's
+# limit on processes.
+
+# How often to look for databases that were created after the function started, in seconds.
+_LOOK_EVERY = 1
 
 
-def _connect_to_api(path: str, port: int) -> None:
-    listener = socket.create_server(("127.0.0.1", port))
-    threading.Thread(target=lambda: asyncio.run(_relay(listener, path)), daemon=True).start()
+def _connect(api_socket: str, api_port: int, databases: str) -> None:
+    """Listen on every port before the handler starts."""
+    ready = threading.Event()
+    relay = _relay(api_socket, api_port, databases, ready)
+    threading.Thread(target=lambda: asyncio.run(relay), daemon=True).start()
+    ready.wait()
 
 
-async def _relay(listener: socket.socket, path: str) -> None:
+async def _relay(api_socket: str, api_port: int, databases: str, ready: threading.Event) -> None:
+    servers = {api_port: await _listen(api_port, api_socket)}
+    while True:
+        # Each database has a socket whose name is its port.
+        for name in os.listdir(databases):
+            if int(name) not in servers:
+                # The function itself may have the port already.
+                with suppress(OSError):
+                    servers[int(name)] = await _listen(int(name), f"{databases}/{name}")
+        ready.set()
+        await asyncio.sleep(_LOOK_EVERY)
+
+
+async def _listen(port: int, path: str) -> asyncio.Server:
     async def connect(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
         # Errors mean that one side has gone, and closing both tells the other.
         with suppress(OSError), closing(writer):
-            api_reader, api_writer = await asyncio.open_unix_connection(path)
-            with closing(api_writer):
-                await asyncio.gather(_copy(reader, api_writer), _copy(api_reader, writer))
+            server_reader, server_writer = await asyncio.open_unix_connection(path)
+            with closing(server_writer):
+                await asyncio.gather(_copy(reader, server_writer), _copy(server_reader, writer))
 
-    server = await asyncio.start_server(connect, sock=listener, backlog=1024)
-    await server.serve_forever()
+    return await asyncio.start_server(connect, "127.0.0.1", port, backlog=1024)
 
 
 async def _copy(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:

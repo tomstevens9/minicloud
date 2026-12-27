@@ -1,6 +1,6 @@
 # Mini cloud
 
-AWS-compatible object storage and functions, with users and permissions, that run on one Linux machine. You use it with AWS's own tools, such as `boto3`, pointed at your own server, or with [OpenTofu and Terraform](docs/terraform.md). New objects and schedules can trigger functions, and a small [web console](#console) shows what is there. See [SPEC.md](SPEC.md) for the scope and [PROGRESS.md](PROGRESS.md) for what works today.
+AWS-compatible object storage, functions and PostgreSQL databases, with users and permissions, that run on one Linux machine. You use it with AWS's own tools, such as `boto3`, pointed at your own server, or with [OpenTofu and Terraform](docs/terraform.md). New objects and schedules can trigger functions, and a small [web console](#console) shows what is there. See [SPEC.md](SPEC.md) for the scope and [PROGRESS.md](PROGRESS.md) for what works today.
 
 It is still being built, and must not be exposed to the internet. To run it as a service, back it up and upgrade it, follow the [operations guide](docs/operations.md).
 
@@ -345,6 +345,10 @@ Know these before you rely on functions. "Differences from AWS" in [SPEC.md](SPE
 - **Tried on few systems:** Ubuntu 26.04 with Podman 5.7, and Debian 13 with Podman 5.4. Podman 4, which Ubuntu 24.04 has, and SELinux, which Fedora uses, are untested.
 - **Not compared with a real AWS account.** Some error codes are a best guess, because AWS's documentation doesn't give them.
 
+## Databases
+
+The server also runs PostgreSQL, managed through part of Amazon RDS's API, or with OpenTofu and Terraform. Each database has a container and a port of its own, and any PostgreSQL client can use it. The [guide to databases](docs/databases.md) shows how.
+
 ## Console
 
 The console is a few plain web pages, on a port of its own. While the server from the quickstart runs, open <http://127.0.0.1:9001/console/>, and sign in with an access key and its secret: the admin's, or those of a user. You can:
@@ -379,6 +383,7 @@ Every page needs the same permissions as the API would, and says which one is mi
 | `--docs-dir` | None | Where `make docs` built the doc site. Without it, `/docs/` says how to build it |
 | `--min-free-mib` | `1024` | Uploads that would leave less than this many MiB of the disk free are refused, with a 507 `InsufficientStorage` error |
 | `--max-functions` | `10` | How many functions may run at once |
+| `--max-database-memory` | `2048` | How many MiB of memory all running [databases](docs/databases.md) may have together |
 | `--retry-delay` | `60` | Seconds to wait after a function first fails to handle an event. The second wait is twice as long |
 | `MINICLOUD_ADMIN_ACCESS_KEY_ID` | Required | The admin's access key |
 | `MINICLOUD_ADMIN_SECRET_ACCESS_KEY` | Required | The admin's secret |
@@ -390,7 +395,7 @@ A newer server upgrades the data directory when it starts. After that, older ser
 
 ## Supported operations
 
-S3, IAM, Lambda and EventBridge Scheduler are supported so far. Anything not listed here returns an error, and never silently succeeds.
+S3, IAM, Lambda, EventBridge Scheduler and RDS are supported so far. Anything not listed here returns an error, and never silently succeeds.
 
 ### S3
 
@@ -438,6 +443,16 @@ CRC32 is supported as an additional checksum, and is what `boto3` sends by defau
 | ListSchedules | With name prefix, state and pagination |
 
 The only schedule group is `default`.
+
+### RDS
+
+| Operations | Notes |
+|---|---|
+| CreateDBInstance | Only for `postgres`, version 18. With `DBInstanceClass`, `AllocatedStorage`, `MasterUsername`, `MasterUserPassword`, `DBName` and `Port` |
+| DescribeDBInstances | With pagination, and the filter `dbi-resource-id` |
+| ModifyDBInstance | With `MasterUserPassword`, `DBInstanceClass` and `AllocatedStorage`. The last two need `ApplyImmediately` |
+| DeleteDBInstance | Needs `SkipFinalSnapshot` |
+| StartDBInstance, StopDBInstance, RebootDBInstance | |
 
 ## Cleaning up abandoned uploads
 

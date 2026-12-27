@@ -21,6 +21,7 @@ import pytest
 
 from minicloud import events, storage
 from minicloud.__main__ import main
+from minicloud.databases import Databases
 from minicloud.events import EventNotFound, Events, failed_events
 from minicloud.events.queue import NewEvent, Queue, QueuedEvent
 from minicloud.functions import Functions, FunctionsUnavailable, Outcome
@@ -43,7 +44,15 @@ class FakeFunctions(Functions):
     """Notes every invocation, and ends it as the test says."""
 
     def __init__(self, directory: Path, identity: Identity, max_running: int = 10) -> None:
-        super().__init__(directory, identity, "home-1", directory / "api", 0, max_running)
+        super().__init__(
+            directory,
+            identity,
+            "home-1",
+            directory / "api",
+            directory / "databases",
+            0,
+            max_running,
+        )
         self.keys: list[str] = []
         self.finish: Callable[[], Awaitable[Outcome]] = self.succeed
 
@@ -423,6 +432,8 @@ def test_backup_has_exactly_the_events_of_the_objects_in_it(
 
     setup.functions.finish = never_finish
     setup.events().close()
+    # A backup expects every component to have been used.
+    Databases(setup.directory / "databases", tmp_path / "sockets", "home-1").close()
     setup.put("early")
     copied = 0
 

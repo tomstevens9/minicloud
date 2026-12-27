@@ -15,6 +15,7 @@ from botocore.awsrequest import AWSRequest
 from botocore.credentials import Credentials
 from starlette.types import Message
 
+from minicloud.databases import Databases
 from minicloud.events import Events
 from minicloud.functions import Functions
 from minicloud.gateway import Gateway
@@ -48,15 +49,19 @@ def identity(tmp_path: Path) -> Iterator[Identity]:
 
 @contextmanager
 def make_gateway(identity: Identity, storage: Storage) -> Iterator[Gateway]:
-    """A gateway with no functions."""
+    """A gateway with no functions or databases."""
     with TemporaryDirectory() as directory:
-        functions = Functions(Path(directory), identity, REGION, Path(directory, "api"))
+        databases = Databases(Path(directory, "databases"), Path(directory, "sockets"), REGION)
+        functions = Functions(
+            Path(directory), identity, REGION, Path(directory, "api"), databases.sockets
+        )
         events = Events(Path(directory, "events"), identity, storage, functions, REGION)
         try:
-            yield Gateway(identity, storage, functions, events.schedules, REGION)
+            yield Gateway(identity, storage, functions, events.schedules, databases, REGION)
         finally:
             events.close()
             functions.close()
+            databases.close()
 
 
 def put(storage: Storage, *keys: str) -> None:
@@ -163,6 +168,47 @@ def test_refusal_does_not_wait_for_an_endless_body(
     assert status == (400 if authorization else 403)
     # Otherwise the rest of the body would be mistaken for the next request.
     assert response_headers[b"connection"] == b"close"
+
+
+def call_rds(storage: Storage, form: str, method: str = "POST") -> tuple[int, str]:
+    status, body = call_signed(storage, method, "/", form.encode(), service="rds")
+    code = body.partition("<Code>")[2].partition("</Code>")[0]
+    return status, code
+
+
+@pytest.mark.parametrize(
+    ("form", "status", "code"),
+    [
+        ("Version=2014-10-31", 400, "MissingAction"),
+        ("Action=DescribeDBInstances", 501, "NotImplemented"),
+        ("Action=DescribeDBInstances&Version=2012-01-15", 501, "NotImplemented"),
+        ("Action=CreateDBSnapshot&Version=2014-10-31", 501, "NotImplemented"),
+        ("Action=DescribeDBInstances&Version=2014-10-31&Marker=x", 400, "InvalidParameterValue"),
+        (
+            "Action=DescribeDBInstances&Version=2014-10-31&MaxRecords=-1",
+            400,
+            "InvalidParameterValue",
+        ),
+        ("Action=DescribeDBInstances&Action=x", 400, "ValidationError"),
+        ("Action=RebootDBInstance&Version=2014-10-31", 400, "MissingParameter"),
+        (
+            "Action=DeleteDBInstance&Version=2014-10-31&DBInstanceIdentifier=a&SkipFinalSnapshot=1",
+            400,
+            "InvalidParameterValue",
+        ),
+        (
+            "Action=DeleteDBInstance&Version=2014-10-31&DBInstanceIdentifier=a&SkipFinalSnapshot=true",
+            404,
+            "DBInstanceNotFound",
+        ),
+    ],
+)
+def test_rds_errors(storage: Storage, form: str, status: int, code: str) -> None:
+    assert call_rds(storage, form) == (status, code)
+
+
+def test_rds_needs_a_post(storage: Storage) -> None:
+    assert call_rds(storage, "", "GET") == (501, "NotImplemented")
 
 
 def test_requests_for_other_services_are_refused(storage: Storage) -> None:

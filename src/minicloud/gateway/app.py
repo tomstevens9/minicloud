@@ -13,9 +13,10 @@ from starlette.requests import ClientDisconnect, Request
 from starlette.responses import Response
 from starlette.types import Receive, Scope, Send
 
+from minicloud.databases import Databases, DatabasesError, DatabasesUnavailable
 from minicloud.events import ScheduleError, Schedules
 from minicloud.functions import Functions, FunctionsError, FunctionsUnavailable
-from minicloud.gateway import iam, lambda_api, scheduler_api
+from minicloud.gateway import iam, lambda_api, rds, scheduler_api
 from minicloud.gateway.call import Call, arn
 from minicloud.gateway.errors import RequestError, S3Error
 from minicloud.gateway.json_api import json_error
@@ -73,11 +74,13 @@ class Gateway:
         storage: Storage,
         functions: Functions,
         schedules: Schedules,
+        databases: Databases,
         region: str,
     ) -> None:
         self._identity = identity
         self._lambda = lambda_api.LambdaApi(identity, functions, region)
         self._scheduler = scheduler_api.SchedulerApi(identity, schedules, region)
+        self._databases = databases
         self._storage = storage
         self._functions = functions
         self._region = region
@@ -128,16 +131,27 @@ class Gateway:
                 raise iam.unidentified_error(signed) from None
             if service == "iam":
                 return await iam.respond(request, signed, self._identity, self._region, request_id)
+            if service == "rds":
+                return await rds.respond(
+                    request, signed, self._identity, self._databases, self._region, request_id
+                )
             if service == "lambda":
                 return await self._lambda.respond(request, signed, request_id)
             if service == "scheduler":
                 return await self._scheduler.respond(request, signed)
             return await self._respond_as_s3(request, signed, service, request_id)
-        except FunctionsUnavailable as error:
+        except (FunctionsUnavailable, DatabasesUnavailable) as error:
             # The client can't do anything about this, so the reason is for the log.
             entry["exception"] = str(error)
             refusal = error
-        except (RequestError, StorageError, IdentityError, FunctionsError, ScheduleError) as error:
+        except (
+            RequestError,
+            StorageError,
+            IdentityError,
+            FunctionsError,
+            ScheduleError,
+            DatabasesError,
+        ) as error:
             refusal = error
         except ClientDisconnect:
             raise
@@ -155,6 +169,9 @@ class Gateway:
         if service == "iam":
             described = iam.describe_error(refusal)
             body = iam.render_error(described, request_id)
+        elif service == "rds":
+            described = rds.describe_error(refusal)
+            body = rds.render_error(described, request_id)
         else:
             described = _describe_error(refusal)
             body = _render_error(described, request_id)

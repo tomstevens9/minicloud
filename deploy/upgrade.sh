@@ -57,7 +57,7 @@ main() {
   git merge --quiet --ff-only '@{upstream}'
   install_dependencies
   build_docs
-  # Only if this machine runs functions
+  # Only if this machine runs functions or databases
   if command -v podman > /dev/null && grep -q '^minicloud:' /etc/subuid; then
     (cd / && runuser -u minicloud -- env HOME=/var/lib/minicloud-containers XDG_RUNTIME_DIR=/run/minicloud TMPDIR=/var/lib/minicloud-containers /opt/minicloud/.venv/bin/python -m minicloud build-runtime)
   fi

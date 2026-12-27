@@ -1,4 +1,4 @@
-"""Runs containers with rootless Podman. See "Decisions made" in SPEC.md.
+"""Runs containers with rootless Podman, for any component. See "Decisions made" in SPEC.md.
 
 Podman is a program rather than a server, so each container is a child process of this one.
 """
@@ -10,8 +10,7 @@ from asyncio.subprocess import DEVNULL, PIPE, Process
 from collections.abc import Mapping, Sequence
 from contextlib import suppress
 from dataclasses import dataclass
-
-from minicloud.functions.errors import FunctionsUnavailable
+from pathlib import Path
 
 # The container didn't start. The problem is Podman's own, or comes from the program that it uses to
 # start containers. The supervisor never ends with these.
@@ -27,6 +26,10 @@ class Finished:
     error: str
 
 
+class PodmanUnavailable(Exception):
+    """This machine can't run containers. The message is for the person who looks after it."""
+
+
 class OutputTooLong(Exception):
     """A container wrote more than it may."""
 
@@ -34,18 +37,21 @@ class OutputTooLong(Exception):
 def program() -> str:
     path = shutil.which("podman")
     if path is None:
-        raise FunctionsUnavailable("Podman is not installed")
+        raise PodmanUnavailable("Podman is not installed")
     return path
 
 
-async def podman(*arguments: str) -> str:
-    """Run a command that should succeed, and return what it prints."""
-    process = await _start(arguments, stdin=DEVNULL)
-    output, error = await process.communicate()
+async def podman(*arguments: str, data: bytes | None = None) -> str:
+    """Run a command that should succeed, and return what it prints. `data` is its input."""
+    process = await start(arguments, stdin=DEVNULL if data is None else PIPE)
+    try:
+        output, error = await process.communicate(data)
+    except BaseException:
+        if process.returncode is None:
+            process.kill()
+        raise
     if process.returncode:
-        raise FunctionsUnavailable(
-            f"podman {arguments[0]} failed: {error.decode(errors='replace')}"
-        )
+        raise PodmanUnavailable(f"podman {arguments[0]} failed: {error.decode(errors='replace')}")
     return output.decode()
 
 
@@ -57,7 +63,7 @@ async def run_container(
     However this is left, the container is removed.
     """
     arguments = ["run", "--rm", "--interactive", f"--name={name}", *options, *command]
-    process = await _start(arguments, stdin=PIPE)
+    process = await start(arguments, stdin=PIPE)
     try:
         _, output, error = await asyncio.gather(
             _write(_opened(process.stdin), data),
@@ -73,17 +79,21 @@ async def run_container(
         raise
     message = error.decode(errors="replace").strip()
     if status in _NOT_STARTED:
-        raise FunctionsUnavailable(f"podman run failed: {message}")
+        raise PodmanUnavailable(f"podman run failed: {message}")
     return Finished(status, output, message)
 
 
-async def remove(names: Sequence[str]) -> None:
-    """Remove containers, whether or not they are running or have gone already."""
+async def remove(names: Sequence[str], *, within: int = 0) -> None:
+    """Remove containers, whether or not they are running or have gone already.
+
+    They get `within` seconds to stop by themselves.
+    """
     if names:
-        await podman("rm", "--force", "--ignore", "--time=0", *names)
+        await podman("rm", "--force", "--ignore", f"--time={within}", *names)
 
 
-async def _start(arguments: Sequence[str], *, stdin: int) -> Process:
+async def start(arguments: Sequence[str], *, stdin: int = DEVNULL) -> Process:
+    """Start a command whose output the caller reads."""
     path = program()
     try:
         return await asyncio.create_subprocess_exec(
@@ -100,7 +110,17 @@ async def _start(arguments: Sequence[str], *, stdin: int) -> Process:
         )
     except OSError as error:
         # Such as when there is too little memory, or too many files are open.
-        raise FunctionsUnavailable(f"Podman could not be started: {error}") from error
+        raise PodmanUnavailable(f"Podman could not be started: {error}") from error
+
+
+def mount(source: Path, target: str, *, writable: bool = False) -> str:
+    """An option that shows a file or directory to a container.
+
+    Podman reads the value as a line of CSV, so any path is safe in quotation marks.
+    """
+    quoted = str(source.absolute()).replace('"', '""')
+    access = "" if writable else ",readonly"
+    return f'--mount=type=bind,"source={quoted}",target={target}{access}'
 
 
 def _environment(own: Mapping[str, str]) -> dict[str, str]:

@@ -13,11 +13,12 @@ from minicloud.functions.errors import (
 )
 from minicloud.functions.image import build_image
 from minicloud.functions.models import Function, Invocation, Outcome, Page, Settings
-from minicloud.functions.service import Functions
+from minicloud.functions.service import API_PORT, Functions
 from minicloud.functions.settings import MAX_EVENT, RUNTIME, check_name
 from minicloud.functions.snapshot import snapshot
 
 __all__ = [
+    "API_PORT",
     "MAX_EVENT",
     "RUNTIME",
     "CodeTooLarge",
