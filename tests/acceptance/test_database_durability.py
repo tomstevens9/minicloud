@@ -7,8 +7,10 @@ instance starts, and has every transaction committed before the backup began."
 
 from __future__ import annotations
 
+import fcntl
 import os
 import shutil
+import signal
 import subprocess
 import sys
 import threading
@@ -115,8 +117,10 @@ def run(command: str, data_dir: Path, file: Path) -> None:
 def restored(installation: Installation, backup: Path) -> Iterator[Installation]:
     data_dir = backup.parent / "restored"
     run("restore", data_dir, backup)
-    yield type(installation)(data_dir, backup.parent / "restored.log")
-    podman("unshare", "rm", "-rf", str(data_dir))
+    try:
+        yield type(installation)(data_dir, backup.parent / "restored.log")
+    finally:
+        podman("unshare", "rm", "-rf", str(data_dir))
 
 
 def test_killing_the_server(installation: Installation) -> None:
@@ -282,6 +286,38 @@ def test_restored_copy_leaves_the_original_alone(
             assert database.query("SELECT 1") == [(1,)]
 
         assert database.containers() == before
+
+
+def test_unpacking_a_backup_can_be_interrupted(installation: Installation, tmp_path: Path) -> None:
+    """A large one takes minutes, in which someone may press Ctrl+C or delete the instance."""
+
+    def wait_for_container() -> None:
+        deadline = time.monotonic() + 30
+        while not database.containers():
+            assert time.monotonic() < deadline
+            time.sleep(0.1)
+
+    with installation.run() as server:
+        database = server.create_database()
+        run("backup", installation.data_dir, tmp_path / "backup")
+
+    with restored(installation, tmp_path / "backup") as copy:
+        [backup] = (copy.data_dir / "databases").glob("*/backup.tar")
+        with backup.with_name("lock").open("wb") as lock:
+            # Another backup does this while it copies the files. Unpacking them has to wait.
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            with copy.run() as server:
+                wait_for_container()
+                os.kill(server.process_id, signal.SIGINT)
+                deadline = time.monotonic() + 8
+                while database.containers():
+                    assert time.monotonic() < deadline, "it is still running"
+                    time.sleep(0.1)
+
+            with copy.run() as server:
+                wait_for_container()
+                database.on(server).delete()
+                assert database.containers() == []
 
 
 def test_less_memory_after_a_crash(installation: Installation) -> None:

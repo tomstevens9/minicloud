@@ -11,6 +11,7 @@ import asyncio
 import json
 import logging
 import os
+import resource
 import shutil
 import signal
 import socket
@@ -175,6 +176,7 @@ def _start(arguments: Sequence[str]) -> None:
         )
     admin = AccessKey(settings.admin_access_key_id, settings.admin_secret_access_key)
     signal.signal(signal.SIGTERM, _exit)
+    _allow_many_open_files()
     runtime_dir = _make_runtime_dir()
     try:
         try:
@@ -230,6 +232,15 @@ def _start(arguments: Sequence[str]) -> None:
         )
     finally:
         shutil.rmtree(runtime_dir, ignore_errors=True)
+
+
+def _allow_many_open_files() -> None:
+    """Every client of a database needs two, and systems often allow only 1,024 at first.
+
+    That is for programs that use select(), which this one doesn't.
+    """
+    _, most = resource.getrlimit(resource.RLIMIT_NOFILE)
+    resource.setrlimit(resource.RLIMIT_NOFILE, (most, most))
 
 
 def _make_runtime_dir() -> Path:

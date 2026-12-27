@@ -3,13 +3,14 @@
 import itertools
 import json
 import os
+import resource
 import socket
 import sqlite3
 import stat
 import subprocess
 import sys
 import time
-from contextlib import closing
+from contextlib import ExitStack, closing
 from pathlib import Path
 
 import pytest
@@ -57,6 +58,39 @@ def test_files_are_private_and_every_log_line_is_structured(tmp_path: Path) -> N
     [line] = [json.loads(line) for line in output.splitlines()]
     assert line["message"] == "Invalid HTTP request received."
     assert line["level"] == "WARNING"
+
+
+def test_many_connections_do_not_use_up_the_open_files(tmp_path: Path) -> None:
+    """Each client of a database needs two. systemd lets a service open 1,024 unless it asks."""
+    with socket.socket() as unused:
+        unused.bind(("127.0.0.1", 0))
+        port = unused.getsockname()[1]
+    options = ["--data-dir", str(tmp_path / "data"), "--port", str(port), "--management-port", "0"]
+    before = resource.getrlimit(resource.RLIMIT_NOFILE)
+    resource.setrlimit(resource.RLIMIT_NOFILE, (64, before[1]))
+    try:
+        process = subprocess.Popen(
+            [sys.executable, "-m", "minicloud", *options],
+            env=os.environ
+            | {
+                "MINICLOUD_ADMIN_ACCESS_KEY_ID": "admin",
+                "MINICLOUD_ADMIN_SECRET_ACCESS_KEY": "secret",
+            },
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        )
+    finally:
+        resource.setrlimit(resource.RLIMIT_NOFILE, before)
+    try:
+        request = b"GET / HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n"
+        assert _send(port, request).startswith(b"HTTP/1.1 403 ")
+        with ExitStack() as clients:
+            for _ in range(100):
+                clients.enter_context(socket.create_connection(("127.0.0.1", port), timeout=5))
+            assert _send(port, request).startswith(b"HTTP/1.1 403 ")
+    finally:
+        process.terminate()
+        process.wait(timeout=10)
 
 
 def _send(port: int, data: bytes, answer_within: float = 5) -> bytes:

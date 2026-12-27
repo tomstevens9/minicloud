@@ -126,15 +126,17 @@ class Container:
         # Left by a container that was killed. `is_ready` waits for the next one's.
         (self._sockets / SOCKET).unlink(missing_ok=True)
 
-    async def initialise(self) -> None:
-        await self._run_script(_INITIALISE)
+    async def initialise(self) -> "Running":
+        """Begin to create an empty database."""
+        return await self._run_script(_INITIALISE)
 
-    async def unpack_backup(self) -> None:
-        await self._run_script(_UNPACK)
+    async def unpack_backup(self) -> "Running":
+        """Begin to replace the data with what is in the backup."""
+        return await self._run_script(_UNPACK)
 
-    async def _run_script(self, script: str) -> None:
+    async def _run_script(self, script: str) -> "Running":
         options = ["--memory=512m", "--pids-limit=100", *self._options()]
-        await podman("run", *options, IMAGE.name, "bash", "-euc", script)
+        return Running(self, await start(["run", *options, IMAGE.name, "bash", "-euc", script]))
 
     async def start(self, instance_class: str) -> "Running":
         memory = CLASSES[instance_class] * _MIB
@@ -221,7 +223,7 @@ class Container:
 
 
 class Running:
-    """PostgreSQL in its container."""
+    """A container with PostgreSQL, or with a script that prepares its files."""
 
     def __init__(self, container: Container, process: Process) -> None:
         self._container = container
@@ -244,15 +246,28 @@ class Running:
             [self._ended, *others], timeout=seconds, return_when=asyncio.FIRST_COMPLETED
         )
         if self._ended.done():
-            status = self._process.returncode
-            if status == _LIMITS_IGNORED:
-                raise PodmanUnavailable(
-                    "Podman ignores the limits on containers. In a systemd service, it needs "
-                    "Delegate=yes and DelegateSubgroup="
-                )
-            message = f"it ended with status {status}: {self._log.decode(errors='replace')}"
-            # Podman's own problem, such as a missing image
-            raise PodmanUnavailable(message) if status == 125 else ContainerEnded(message)
+            raise self._reason()
+
+    async def has_finished(self, seconds: float) -> bool:
+        """Wait for a script to succeed, or for some time. Raise if it fails."""
+        await asyncio.wait([self._ended], timeout=seconds)
+        if not self._ended.done():
+            return False
+        if self._process.returncode:
+            raise self._reason()
+        return True
+
+    def _reason(self) -> Exception:
+        """Why it has ended."""
+        status = self._process.returncode
+        if status == _LIMITS_IGNORED:
+            return PodmanUnavailable(
+                "Podman ignores the limits on containers. In a systemd service, it needs "
+                "Delegate=yes and DelegateSubgroup="
+            )
+        message = f"it ended with status {status}: {self._log.decode(errors='replace')}"
+        # Podman's own problem, such as a missing image
+        return PodmanUnavailable(message) if status == 125 else ContainerEnded(message)
 
     async def stop(self, *, cleanly: bool) -> None:
         # More than once, because Podman may not have created the container yet.

@@ -208,11 +208,12 @@ class Keeper:
             await run_in_threadpool(self._store.change, self.name, version=version)
         backup = self._directory / BACKUP
         if backup.exists():
-            await self.container.unpack_backup()
+            if not await self._finish(await self.container.unpack_backup(), record):
+                return
             await run_in_threadpool(_remove_durably, backup)
-        elif not record.ready:
-            # Whatever an interrupted attempt has left is not worth keeping.
-            await self.container.initialise()
+        # Whatever an interrupted attempt has left is not worth keeping.
+        elif not record.ready and not await self._finish(await self.container.initialise(), record):
+            return
         self.restart = False
         running = await self.container.start(record.instance_class)
         ready = False
@@ -226,15 +227,29 @@ class Keeper:
             # container that is only just starting can miss that it was told to stop.
             await running.stop(cleanly=ready)
 
+    async def _finish(self, script: Running, started: Record) -> bool:
+        """Return whether a script has done its work. Otherwise, the instance has to stop first."""
+        try:
+            while not await script.has_finished(_ASK_WHETHER_READY_EVERY):
+                if await self._was_told_to_stop(started):
+                    return False
+            return True
+        finally:
+            await script.stop(cleanly=False)
+
     async def _wait_until_ready(self, running: Running, started: Record) -> bool:
         """Return whether it is. Otherwise, it has to stop before that."""
         while not await run_in_threadpool(self.container.is_ready):
-            if self._wake.is_set():
-                self._wake.clear()
-                if self._must_stop(await run_in_threadpool(self._store.get, self.name), started):
-                    return False
+            if await self._was_told_to_stop(started):
+                return False
             await running.wait(_ASK_WHETHER_READY_EVERY)
         return True
+
+    async def _was_told_to_stop(self, started: Record) -> bool:
+        if not self._wake.is_set():
+            return False
+        self._wake.clear()
+        return self._must_stop(await run_in_threadpool(self._store.get, self.name), started)
 
     def _must_stop(self, record: Record, started: Record) -> bool:
         return (

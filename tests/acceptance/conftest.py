@@ -953,14 +953,25 @@ def database_server(
     data_dir = root / "data"
     data_dir.mkdir()
     options = ["--max-database-memory", "16384"]
-    with _run_server(data_dir, root / "server.log", arguments=options) as running:
-        yield running
+    try:
+        with _run_server(data_dir, root / "server.log", arguments=options) as running:
+            yield running
+    finally:
+        _remove_data(data_dir)
 
 
 @pytest.fixture(scope="module")
 def database(database_server: Server) -> Iterator[Database]:
     """An available instance that the tests of a module share."""
     yield database_server.create_database()
+
+
+def _remove_data(data_dir: Path) -> None:
+    """pytest keeps temporary directories from recent runs, and these can hold a gigabyte."""
+    # The files of databases belong to users that only Podman can act for.
+    if any((data_dir / "databases").glob("*/*")):
+        run_podman("unshare", "rm", "-rf", str(data_dir / "databases"))
+    shutil.rmtree(data_dir)
 
 
 @pytest.fixture(scope="session")
@@ -983,11 +994,7 @@ def installation(tmp_path: Path) -> Iterator[Installation]:
     data_dir = tmp_path / "data"
     data_dir.mkdir()
     yield Installation(data_dir, tmp_path / "server.log")
-    # pytest keeps temporary directories from recent runs, and these can hold a gigabyte. The files
-    # of databases belong to users that only Podman can act for.
-    if any((data_dir / "databases").glob("*/*")):
-        run_podman("unshare", "rm", "-rf", str(data_dir / "databases"))
-    shutil.rmtree(data_dir)
+    _remove_data(data_dir)
 
 
 @pytest.fixture
