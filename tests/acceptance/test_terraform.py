@@ -18,6 +18,7 @@ import platform
 import re
 import runpy
 import shutil
+import socket
 import subprocess
 import tempfile
 import time
@@ -30,6 +31,7 @@ from types import MappingProxyType
 from typing import TYPE_CHECKING, Any
 
 import boto3
+import psycopg
 import pytest
 from botocore.exceptions import ClientError
 
@@ -39,6 +41,7 @@ if TYPE_CHECKING:
 # The provider refuses names that are not real regions, such as the default `home-1`.
 REGION = "eu-west-2"
 GUIDE = Path(__file__).parents[2] / "docs" / "terraform.md"
+DATABASE_GUIDE = GUIDE.with_name("databases.md")
 ARCHITECTURE = {"x86_64": "amd64", "aarch64": "arm64"}[platform.machine()]
 PROVIDER_VERSION = "6.75.0"
 
@@ -472,6 +475,61 @@ def test_finish_line(installation: Installation, tool: Tool) -> None:
             s3.delete_object(Bucket=bucket, Key="holiday/beach 1.png")
         tool.run(server, "destroy", "-auto-approve")
         assert_empty(server, "state")
+
+
+@pytest.mark.timeout(900)
+@pytest.mark.usefixtures("function_runtime")
+def test_databases(installation: Installation, tool: Tool) -> None:
+    """The example in the guide, which the test then changes.
+
+    The provider waits for more than a minute after each change of an instance.
+    """
+    examples = re.findall(r"^```hcl\n(.*?)^```", DATABASE_GUIDE.read_text(), re.M | re.S)
+    [example] = [text for text in examples if "aws_db_instance" in text]
+    # Another port than the default, which something else on this machine may have.
+    with socket.socket() as probe:
+        probe.bind(("127.0.0.1", 0))
+        port = probe.getsockname()[1]
+    assert re.search(r"^  port += 5432$", example, re.M)
+    example = re.sub(r"^(  port += )5432$", rf"\g<1>{port}", example, flags=re.M)
+    (tool.directory / "main.tf").write_text(SETTINGS + example)
+
+    def connect(password: str) -> psycopg.Connection:
+        return psycopg.connect(
+            host="127.0.0.1", port=port, user="recipes", password=password, dbname="recipes"
+        )
+
+    first = {"password": "first-password"}
+    with ExitStack() as running:
+        server = running.enter_context(installation.run(region=REGION))
+        tool.run(server, "init")
+        assert tool.apply(server, first) == "1 added, 0 changed, 0 destroyed"
+        tool.assert_nothing_to_do(server, first)
+        with connect("first-password") as connection:
+            connection.execute("CREATE TABLE kept AS SELECT 1 AS value")
+        [before] = client(server, "rds").describe_db_instances()["DBInstances"]
+
+        running.close()
+        server = running.enter_context(installation.run(region=REGION))
+        tool.assert_nothing_to_do(server, first)
+
+        # Each in its place, and all at once.
+        changed = example.replace("db.t4g.micro", "db.t4g.small")
+        changed, count = re.subn(r"(allocated_storage += )20", r"\g<1>40", changed)
+        assert count == 1 and changed != example
+        (tool.directory / "main.tf").write_text(SETTINGS + changed)
+        second = {"password": "second-password"}
+        assert tool.apply(server, second) == "0 added, 1 changed, 0 destroyed"
+        tool.assert_nothing_to_do(server, second)
+        [after] = client(server, "rds").describe_db_instances()["DBInstances"]
+        assert after["DbiResourceId"] == before["DbiResourceId"]
+        assert (after["DBInstanceClass"], after["AllocatedStorage"]) == ("db.t4g.small", 40)
+        with connect("second-password") as connection:
+            assert connection.execute("SELECT value FROM kept").fetchone() == (1,)
+
+        client(server, "rds").stop_db_instance(DBInstanceIdentifier="recipes")
+        tool.run(server, "destroy", "-auto-approve", *_options(second))
+        assert client(server, "rds").describe_db_instances()["DBInstances"] == []
 
 
 def test_only_one_apply_at_a_time(installation: Installation, tool: Tool) -> None:

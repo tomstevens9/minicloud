@@ -3,20 +3,20 @@
 https://docs.aws.amazon.com/IAM/latest/APIReference/API_Operations.html
 """
 
-import hashlib
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
-from datetime import UTC, datetime
-from urllib.parse import parse_qsl, quote
+from urllib.parse import quote
 
 from starlette.concurrency import run_in_threadpool
 from starlette.requests import Request
 from starlette.responses import Response
 
+from minicloud.gateway import query_api
 from minicloud.gateway.errors import IAMError, RequestError
-from minicloud.gateway.signature import SignedRequest, authenticate
+from minicloud.gateway.query_api import Result
+from minicloud.gateway.signature import SignedRequest
 from minicloud.gateway.times import iso8601
-from minicloud.gateway.xml import Content, render
+from minicloud.gateway.xml import Content
 from minicloud.identity import (
     AccessKey,
     AccessKeyInfo,
@@ -37,11 +37,6 @@ from minicloud.identity import (
 _NAMESPACE = "https://iam.amazonaws.com/doc/2010-05-08/"
 _VERSION = "2010-05-08"
 
-# Enough for the longest policy, with every character escaped. The body has to be read before the
-# signature can be checked, so anyone can make the server hold this much.
-_MAX_BODY = 1024 * 1024
-_MAX_PARAMETERS = 100
-
 _PAGING = frozenset({"Marker", "MaxItems"})
 _DEFAULT_PAGE = 100
 _MAX_PAGE = 1000
@@ -54,20 +49,6 @@ _IDENTITY_ERRORS: dict[type[IdentityError], str] = {
     LimitExceeded: "LimitExceeded",
     MalformedPolicy: "MalformedPolicyDocument",
 }
-
-# The errors that signatures lead to, which are named after S3's.
-_SIGNATURE_ERRORS = {
-    "AccessDenied": "AccessDenied",
-    "AuthorizationHeaderMalformed": "SignatureDoesNotMatch",
-    "InvalidAccessKeyId": "InvalidClientTokenId",
-    "InvalidToken": "InvalidClientTokenId",
-    "RequestTimeTooSkewed": "SignatureDoesNotMatch",
-    "SignatureDoesNotMatch": "SignatureDoesNotMatch",
-}
-
-_SIGNING_HEADERS = ("x-amz-date", "x-amz-content-sha256", "x-amz-security-token")
-
-type Result = list[tuple[str, Content]]
 
 
 @dataclass(frozen=True)
@@ -273,61 +254,13 @@ def unidentified_error(signed: SignedRequest) -> IAMError:
 async def respond(
     request: Request, signed: SignedRequest, identity: Identity, region: str, request_id: str
 ) -> Response:
-    body = await _read_body(request)
-    caller = await run_in_threadpool(
-        authenticate,
-        signed,
-        identity,
-        region,
-        datetime.now(UTC),
-        body_sha256=hashlib.sha256(body).hexdigest(),
+    caller, action, parameters = await query_api.read_request(
+        request, signed, identity, region, IAMError
     )
-    if request.method != "POST" or signed.raw_path != b"/" or signed.query_string:
-        raise IAMError("NotImplemented", "Requests must be a POST to / with a form as the body.")
-    for name in request.headers:
-        if name.startswith("x-amz-") and name not in _SIGNING_HEADERS:
-            raise IAMError("NotImplemented", f"The header {name!a} is not implemented.")
-    parameters = _parse_form(body)
-    action = parameters.pop("Action", None)
-    if action is None:
-        raise IAMError("MissingAction", "The request has no Action.")
     result = await run_in_threadpool(_perform, identity, caller, action, parameters)
-
-    content: Result = [("ResponseMetadata", [("RequestId", request_id)])]
-    if result:
-        content.insert(0, (f"{action}Result", result))
     return Response(
-        render(f"{action}Response", content, namespace=_NAMESPACE), media_type="text/xml"
+        query_api.render_result(action, result, request_id, _NAMESPACE), media_type="text/xml"
     )
-
-
-async def _read_body(request: Request) -> bytes:
-    too_long = IAMError("ValidationError", f"A request may have {_MAX_BODY} bytes.")
-    if int(request.headers.get("content-length", "0")) > _MAX_BODY:
-        raise too_long
-    body = bytearray()
-    async for chunk in request.stream():
-        body += chunk
-        if len(body) > _MAX_BODY:
-            raise too_long
-    return bytes(body)
-
-
-def _parse_form(body: bytes) -> dict[str, str]:
-    try:
-        pairs = parse_qsl(
-            body.decode(),
-            keep_blank_values=True,
-            strict_parsing=bool(body),
-            errors="strict",
-            max_num_fields=_MAX_PARAMETERS,
-        )
-    except ValueError:
-        raise IAMError("ValidationError", "The body is not a valid form.") from None
-    parameters = dict(pairs)
-    if len(parameters) != len(pairs):
-        raise IAMError("ValidationError", "A parameter was given twice.")
-    return parameters
 
 
 def _perform(
@@ -407,20 +340,12 @@ def describe_error(error: Exception) -> RequestError:
     """What IAM says about an error."""
     if isinstance(error, IAMError):
         return error
-    if isinstance(error, RequestError) and error.code in _SIGNATURE_ERRORS:
-        return IAMError(_SIGNATURE_ERRORS[error.code], error.message)
+    if isinstance(error, RequestError) and error.code in query_api.SIGNATURE_ERRORS:
+        return IAMError(query_api.SIGNATURE_ERRORS[error.code], error.message)
     if isinstance(error, IdentityError):
         return IAMError(_IDENTITY_ERRORS[type(error)], str(error))
     return IAMError("ServiceFailure", "The request failed because of an internal error.")
 
 
 def render_error(error: RequestError, request_id: str) -> bytes:
-    fault = "Sender" if error.status < 500 else "Receiver"
-    return render(
-        "ErrorResponse",
-        [
-            ("Error", [("Type", fault), ("Code", error.code), ("Message", error.message)]),
-            ("RequestId", request_id),
-        ],
-        namespace=_NAMESPACE,
-    )
+    return query_api.render_error(error, request_id, _NAMESPACE)

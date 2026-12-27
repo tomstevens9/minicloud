@@ -1,9 +1,10 @@
-"""The errors that S3, IAM, Lambda and Scheduler report.
+"""The errors that S3, IAM, Lambda, Scheduler and RDS report.
 
 https://docs.aws.amazon.com/AmazonS3/latest/API/API_Error.html
 https://docs.aws.amazon.com/IAM/latest/APIReference/CommonErrors.html
 https://docs.aws.amazon.com/lambda/latest/api/CommonErrors.html
 https://docs.aws.amazon.com/scheduler/latest/APIReference/CommonErrors.html
+https://docs.aws.amazon.com/AmazonRDS/latest/APIReference/CommonErrors.html
 """
 
 from collections.abc import Mapping
@@ -137,6 +138,28 @@ _SCHEDULER_ERRORS = {
 }
 
 
+_RDS_ERRORS = {
+    # The documentation has AccessDeniedException, but the service's own errors have this name.
+    "AccessDenied": 403,
+    "DBInstanceAlreadyExists": 400,
+    "DBInstanceNotFound": 404,
+    "InsufficientDBInstanceCapacity": 400,
+    "InternalFailure": 500,
+    # Not in AWS's list. It is what IAM says.
+    "InvalidClientTokenId": 403,
+    "InvalidDBInstanceState": 400,
+    "InvalidParameterCombination": 400,
+    "InvalidParameterValue": 400,
+    "MissingAction": 400,
+    "MissingParameter": 400,
+    # Not one of AWS's. It is what S3 calls the same thing.
+    "NotImplemented": 501,
+    # Not in AWS's list. It is what IAM says.
+    "SignatureDoesNotMatch": 403,
+    "ValidationError": 400,
+}
+
+
 class RequestError(Exception):
     """A refusal that is reported to the client."""
 
@@ -171,3 +194,8 @@ class LambdaError(RequestError):
 class SchedulerError(RequestError):
     def __init__(self, code: str, message: str) -> None:
         super().__init__(code, _SCHEDULER_ERRORS[code], message)
+
+
+class RDSError(RequestError):
+    def __init__(self, code: str, message: str) -> None:
+        super().__init__(code, _RDS_ERRORS[code], message)

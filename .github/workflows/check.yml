@@ -56,9 +56,11 @@ jobs:
         # the others don't.
         suite:
           - { name: unit, tests: tests/unit }
-          - { name: acceptance, tests: "tests/acceptance --ignore-glob=*/test_console* --ignore-glob=*/test_terraform*" }
+          - { name: acceptance, tests: "tests/acceptance --ignore-glob=*/test_console* --ignore-glob=*/test_database* --ignore-glob=*/test_terraform*" }
           - { name: console, tests: "tests/acceptance/test_console*.py" }
-          - { name: terraform, tests: tests/acceptance/test_terraform.py }
+          - { name: databases, tests: "tests/acceptance/test_database*.py" }
+          - { name: terraform, tests: "tests/acceptance/test_terraform.py --deselect=tests/acceptance/test_terraform.py::test_databases" }
+          - { name: terraform databases, tests: "tests/acceptance/test_terraform.py::test_databases" }
         # The oldest version we support, and the newest.
         python: ["3.12", "3.14"]
     env:

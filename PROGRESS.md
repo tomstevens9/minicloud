@@ -16,7 +16,7 @@ history. Keep this file short: replace what is out of date, don't add a diary.
 | 7. Schedules | Done, reviewed and merged into `main` |
 | 8. Console and doc site | Done, reviewed and merged into `main` |
 | 9. OpenTofu and Terraform | Done, reviewed and merged into `main` |
-| 10. Databases | Specified in `SPEC.md`, not started |
+| 10. Databases | Done, reviewed and merged into `main` |
 | 11. Parameters | Specified in `SPEC.md`, not started |
 | 12. Image registry | Specified in `SPEC.md`, not started |
 | 13. Services | Specified in `SPEC.md`, not started |
@@ -24,8 +24,8 @@ history. Keep this file short: replace what is out of date, don't add a diary.
 
 ## Next step
 
-v1 and milestone 9 are complete. Milestone 10, databases, comes next. Start with its "Try first" and
-"Decisions still open" in `SPEC.md`, before writing the acceptance tests.
+Milestone 11, parameters. The acceptance tests of milestone 10 were not reviewed by a human before the
+implementation, so that review is still owed.
 
 Milestones 11 to 14 let recipe-store run in Mini cloud. "Gap analysis" in `SPEC.md` says why each is
 needed, and why Home Assistant, UpSnap and Omada stay outside.
@@ -68,14 +68,38 @@ needed, and why Home Assistant, UpSnap and Omada stay outside.
 - Functions have only been tried on Ubuntu 26.04 and Debian 13. SELinux, as on Fedora, may stop
   containers from reading the code or using the API.
 - Nothing warns when an off-site backup fails.
+- RDS's errors and defaults have not been checked against real AWS. See "Decisions made" in `SPEC.md`.
+- Nothing warns when a database is `failed` or `storage-full`. Only the API and the log say so.
+- The console doesn't show databases.
 - What AWS returns from GetFunctionCodeSigningConfig for a function without code signing has not been
   checked. We return only the function's name, which the `hashicorp/aws` provider accepts.
+
+## Pain points
+
+What makes the work slow or error-prone, to be dealt with later. Add to it as you go, and remove what has
+been fixed. What the server itself lacks belongs in "Known gaps".
+
+- **All the tests take about 40 minutes one after the other** here, and 15 in CI. The slowest are
+  Terraform (12 minutes), and `test_schedule_runs.py`, which waits for real minutes to pass.
+- **This machine has too little memory to run many suites at once:** 5.9 GB and no swap. With three at
+  once, the kernel killed one of them and the user session's `dbus`. Two at once are fine. `make check`
+  runs them one after the other, and nothing in the repository helps with running some side by side.
+- **SIGTERM and Ctrl+C stop the server in different ways.** SIGTERM cancels every task, and Ctrl+C lets
+  them finish. A bug hid in that difference during milestone 10, and nearly all tests use SIGTERM.
+- **The `review-branch` skill compares with `main`,** but the local `main` isn't updated when a pull
+  request is merged. The diff then has older changes in it. `origin/main` would be right.
+- **`test_database_installation.py` failed once in CI** (27 December 2026): a new database accepted no
+  clients for a minute. The cause isn't known. A slow disk is likely, because creating a database then
+  waited for everything on the machine to be written, which it no longer does. If it happens again,
+  the test now shows the server's log.
 
 ## Working on this machine
 
 - The first run of `test_terraform.py` downloads about 250 MB and keeps it in
-  `~/.cache`. Its tests take about four minutes.
-- The tests in `test_installation.py`, `test_function*.py` and `test_console*.py` need Podman, and the
+  `~/.cache`. Its tests take about 12 minutes, mostly
+  because the provider waits for more than a minute after each change of a database.
+- The tests in `test_installation.py`, `test_function*.py`, `test_database*.py` and
+  `test_console*.py` need Podman, and the
   internet at least once. Those of the console run Chromium in a container of about 1 GB, which the
   first run builds in about a minute.
 - `uv` is in `~/.local/bin`, which may not be on the `PATH`. Without it, `make check` fails with a

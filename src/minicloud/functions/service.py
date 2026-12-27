@@ -13,13 +13,27 @@ from pathlib import Path
 
 from starlette.concurrency import run_in_threadpool
 
-from minicloud.functions.errors import FunctionsUnavailable, RoleNotUsable, TooManyInvocations
-from minicloud.functions.image import IMAGE, require_image
+from minicloud import container_image
+from minicloud.functions.errors import (
+    FunctionsUnavailable,
+    RoleNotUsable,
+    TooManyInvocations,
+    as_unavailable,
+)
+from minicloud.functions.image import IMAGE
 from minicloud.functions.models import Function, Invocation, Outcome, Page, Settings
-from minicloud.functions.podman import OutputTooLong, podman, program, remove, run_container
 from minicloud.functions.settings import MAX_EVENT, RUNTIME
 from minicloud.functions.store import Store
 from minicloud.identity import ACCOUNT, AccessKey, EntityNotFound, Identity
+from minicloud.podman import (
+    OutputTooLong,
+    PodmanUnavailable,
+    mount,
+    podman,
+    program,
+    remove,
+    run_container,
+)
 
 _log = logging.getLogger("minicloud.functions")
 
@@ -30,7 +44,9 @@ _WORKER = (_SOURCES / "worker.py").read_text()
 # In the container.
 _CODE = "/var/task"
 _API_SOCKET = "/run/minicloud-api"
-_API_PORT = 9000
+API_PORT = 9000
+"""Where functions reach the API, whatever port the server itself has."""
+_DATABASE_SOCKETS = "/run/minicloud-databases"
 _USER = 1000
 # The system's own directories come first, so that nothing in the function's code replaces them.
 _SYSTEM_LIBRARIES = (
@@ -55,16 +71,22 @@ class Functions:
         identity: Identity,
         region: str,
         api_socket: Path,
+        database_sockets: Path,
         min_free: int = 0,
         max_running: int = 10,
     ) -> None:
-        """Containers use the API through `api_socket`. Something else has to listen on it."""
+        """Containers use the API through `api_socket`. Something else has to listen on it.
+
+        `database_sockets` is a directory with a socket for each port that they can connect to,
+        which are named after the ports.
+        """
         self.max_running = max_running
         self._slots = asyncio.Semaphore(max_running)
         self._store = Store(directory, min_free)
         self._identity = identity
         self._region = region
         self._api_socket = api_socket
+        self._database_sockets = database_sockets
         # Says which containers are this server's. Others may be running on the same machine.
         self._id = hashlib.sha256(bytes(directory.resolve())).hexdigest()[:32]
 
@@ -112,12 +134,13 @@ class Functions:
             return
         try:
             program()
-        except FunctionsUnavailable:
+        except PodmanUnavailable:
             return
-        listing = await podman(
-            "ps", "--all", "--quiet", "--filter", f"label=minicloud.server={self._id}"
-        )
-        await remove(listing.split())
+        with as_unavailable():
+            listing = await podman(
+                "ps", "--all", "--quiet", "--filter", f"label=minicloud.server={self._id}"
+            )
+            await remove(listing.split())
 
     def arn(self, name: str) -> str:
         return f"arn:aws:lambda:{self._region}:{ACCOUNT}:function:{name}"
@@ -182,7 +205,8 @@ class Functions:
             "max_payload": MAX_EVENT,
             "request_id": request_id,
             "api_socket": _API_SOCKET,
-            "api_port": _API_PORT,
+            "api_port": API_PORT,
+            "database_sockets": _DATABASE_SOCKETS,
             "environment": self._environment(function, session, request_id),
             "worker_source": _WORKER,
             "worker": {
@@ -201,14 +225,15 @@ class Functions:
                 },
             },
         }
-        try:
-            return await self._start(
-                function, code, json.dumps(task).encode() + b"\n" + event, request_id
-            )
-        except FunctionsUnavailable:
-            # Podman's own message about this isn't much help.
-            await require_image()
-            raise
+        with as_unavailable():
+            try:
+                return await self._start(
+                    function, code, json.dumps(task).encode() + b"\n" + event, request_id
+                )
+            except (FunctionsUnavailable, PodmanUnavailable):
+                # Podman's own message about this isn't much help.
+                await container_image.require(IMAGE, "functions")
+                raise
 
     async def _start(self, function: Function, code: Path, task: bytes, request_id: str) -> Outcome:
         try:
@@ -216,7 +241,7 @@ class Functions:
                 finished = await run_container(
                     f"minicloud-{uuid.uuid4().hex}",
                     self._options(function, code),
-                    [IMAGE, "python", "-I", "-c", _SUPERVISOR],
+                    [IMAGE.name, "python", "-I", "-c", _SUPERVISOR],
                     task,
                     MAX_EVENT + _MAX_HEADER,
                 )
@@ -262,8 +287,9 @@ class Functions:
             f"--pids-limit={_MAX_PROCESSES}",
             "--cpus=1",
             f"--workdir={_CODE}",
-            f"--mount={_mount(code, _CODE)}",
-            f"--mount={_mount(self._api_socket, _API_SOCKET)}",
+            mount(code, _CODE),
+            mount(self._api_socket, _API_SOCKET),
+            mount(self._database_sockets, _DATABASE_SOCKETS),
         ]
 
     def _environment(
@@ -275,7 +301,7 @@ class Functions:
             "LANG": "C.UTF-8",
             "TZ": ":UTC",
             "LD_LIBRARY_PATH": f"{_SYSTEM_LIBRARIES}:{_CODE}:{_CODE}/lib",
-            "AWS_ENDPOINT_URL": f"http://127.0.0.1:{_API_PORT}",
+            "AWS_ENDPOINT_URL": f"http://127.0.0.1:{API_PORT}",
             **settings.environment,
             "_HANDLER": settings.handler,
             "AWS_ACCESS_KEY_ID": session.id,
@@ -302,9 +328,3 @@ def _failure(error_type: str, message: str, request_id: str) -> Outcome:
     message = f"RequestId: {request_id} Error: {message}"
     payload = json.dumps({"errorType": error_type, "errorMessage": message}).encode()
     return Outcome(payload, True, f"{message}\n".encode())
-
-
-def _mount(source: Path, target: str) -> str:
-    """Podman reads this as a line of CSV, so any path is safe in quotation marks."""
-    quoted = str(source.absolute()).replace('"', '""')
-    return f'type=bind,"source={quoted}",target={target},readonly'

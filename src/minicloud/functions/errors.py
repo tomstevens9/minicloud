@@ -1,5 +1,10 @@
 """Reasons the functions component refuses a request. The messages are meant for the client."""
 
+from collections.abc import Iterator
+from contextlib import contextmanager
+
+from minicloud.podman import PodmanUnavailable
+
 
 class FunctionsError(Exception):
     """Base class for refusals. Anything else that is raised is a bug or a broken disk."""
@@ -35,3 +40,12 @@ class TooManyInvocations(FunctionsError):
 
 class FunctionsUnavailable(FunctionsError):
     """This machine can't run functions. The message is meant for the person who looks after it."""
+
+
+@contextmanager
+def as_unavailable() -> Iterator[None]:
+    """Problems with Podman are this component's own."""
+    try:
+        yield
+    except PodmanUnavailable as error:
+        raise FunctionsUnavailable(str(error)) from error

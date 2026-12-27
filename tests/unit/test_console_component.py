@@ -52,7 +52,11 @@ class Site:
         self.storage = Storage(directory / "storage")
         self.storage.create_bucket("bucket")
         self.functions = Functions(
-            directory / "functions", self.identity, "home-1", directory / "api"
+            directory / "functions",
+            self.identity,
+            "home-1",
+            directory / "api",
+            directory / "databases",
         )
         self.events = Events(
             directory / "events", self.identity, self.storage, self.functions, "home-1"

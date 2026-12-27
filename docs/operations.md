@@ -50,9 +50,9 @@ After a moment, `curl http://127.0.0.1:9001/health` prints `ok`. The server is a
 
 ## Running functions
 
-This is optional. Without it, everything but invoking functions works. It needs systemd 254 or later, which `systemctl --version` shows.
+This is optional, and [databases](#databases) need it too. Without it, everything but invoking functions and running databases works. It needs systemd 254 or later, which `systemctl --version` shows.
 
-Install [Podman](https://podman.io/docs/installation), which runs each function in a container of its own. You need version 5 or later, which `podman --version` shows. Older ones, such as the one in Ubuntu 24.04, are untested. On Debian or Ubuntu:
+Install [Podman](https://podman.io/docs/installation), which runs each function and database in a container of its own. You need version 5 or later, which `podman --version` shows. Older ones, such as the one in Ubuntu 24.04, are untested. On Debian or Ubuntu:
 
 ```bash
 apt-get update
@@ -67,7 +67,7 @@ Give the `minicloud` user a range of user IDs that nothing else on the machine h
 bash /opt/minicloud/deploy/add-user-ids.sh
 ```
 
-Build the image that functions run in. This downloads Python and `boto3`, and takes about a minute:
+Build the images that functions and databases run in. This downloads Python, `boto3` and PostgreSQL, and takes a few minutes:
 
 ```bash
 runuser -u minicloud -- env HOME=/var/lib/minicloud-containers XDG_RUNTIME_DIR=/run/minicloud TMPDIR=/var/lib/minicloud-containers /opt/minicloud/.venv/bin/python -m minicloud build-runtime
@@ -75,7 +75,7 @@ runuser -u minicloud -- env HOME=/var/lib/minicloud-containers XDG_RUNTIME_DIR=/
 
 The service must be running, because it owns those directories. It doesn't need a restart. The [README](../README.md#functions) shows how to deploy a function.
 
-To get security updates for Python later, run the last command again with `--update` at the end. This also removes the image that it replaces, or does so the next time if a function is still using it.
+To get security updates for Python and PostgreSQL later, run the last command again with `--update` at the end. This also removes the images that it replaces, or does so the next time if a function or database is still using one.
 
 Up to 10 functions run at once. If their `MemorySize` together could be more than the machine has to spare, set a lower `--max-functions`, as [Configuring](#configuring) shows. Read the [limitations](../README.md#limitations) too before you rely on functions.
 
@@ -91,6 +91,16 @@ runuser -u minicloud -- /opt/minicloud/.venv/bin/python -m minicloud failed-even
 ```
 
 The log is whatever the function wrote, so treat it as confidential.
+
+## Databases
+
+The guide to [databases](databases.md) shows how to create one. They need what [Running functions](#running-functions) installs.
+
+- **Databases stop and start with the service.** Restarting it, which an [upgrade](#upgrading) does too, disconnects all of their clients. Stopping can take up to a minute.
+- All running databases together may have 2,048 MiB of memory. [Set](#configuring) `--max-database-memory` to change this, if the machine has enough. If you lower it below what the running ones need, the newest don't start with the server, and have the status `insufficient-capacity`.
+- To get security updates for PostgreSQL, [build the images again](#running-functions) with `--update`, and then reboot each database, with `reboot_db_instance`, or restart the service.
+- A database that crashes is started again, a little later each time. After five failures in a row, its status is `failed`, and it is tried again when the service starts. The log has the reason, on lines with `database` and `problem`.
+- Their files are in `/var/lib/minicloud/databases`, and belong to users that exist only in containers. Don't change them. To remove a whole data directory, such as one that [restoring](#restoring) has put aside, use `rm` as root.
 
 ## Using the console
 
@@ -111,13 +121,13 @@ The [README](../README.md#settings) lists all the settings. Change them in `/etc
 - Set those that start with `MINICLOUD_` directly, one on each line.
 - Put command line options in `MINICLOUD_OPTIONS`, such as `MINICLOUD_OPTIONS=--port 9100 --min-free-mib 5000`.
 
-Then run `systemctl restart minicloud`. Requests and invocations that are running get about 5 seconds to finish. Functions that are running for an event are stopped, and run again after the restart.
+Then run `systemctl restart minicloud`. Requests and invocations that are running get about 5 seconds to finish. Databases are restarted, which disconnects their clients. Functions that are running for an event are stopped, and run again after the restart.
 
 Neither port is safe to expose to the internet. Traffic isn't encrypted, including what you type to sign in to the console, and the health check and the doc site answer anyone.
 
 ### Free disk space
 
-Uploads of objects that would leave less than `--min-free-mib` free (1,024 MiB by default) get a 507 `InsufficientStorage` error. Reading, listing and deleting still work, and the health check still says `ok`. To make space, delete objects or [abort abandoned uploads](../README.md#cleaning-up-abandoned-uploads).
+Uploads of objects that would leave less than `--min-free-mib` free (1,024 MiB by default) get a 507 `InsufficientStorage` error. Reading, listing and deleting still work, and the health check still says `ok`. Below half of that, databases stop, with the status `storage-full`, and start again once three quarters are free. To make space, delete objects or [abort abandoned uploads](../README.md#cleaning-up-abandoned-uploads).
 
 ### Health check
 
@@ -157,7 +167,7 @@ If `/opt/minicloud` is a git clone, `bash /opt/minicloud/deploy/upgrade.sh` does
 1. [Make a backup](#backing-up) with the version that is running now. Milestone 3 and earlier can't do this: run `systemctl stop minicloud`, and copy the whole of `/var/lib/minicloud` instead.
 2. Replace the files in `/opt/minicloud` with the new version. Keep `.venv`.
 3. Run the last two commands of the first step in [Installing](#installing), which start with `UV_PYTHON_INSTALL_DIR`, from `/opt/minicloud`.
-4. If you [run functions](#running-functions), run the command there that builds the image. It does nothing if the image is still the right one.
+4. If you [run functions](#running-functions) or databases, run the command there that builds the images. It does nothing if they are still the right ones.
 5. Copy the service file again, and run `systemctl daemon-reload` and `systemctl restart minicloud`.
 6. Check that `curl http://127.0.0.1:9001/health` prints `ok`.
 
@@ -178,13 +188,15 @@ cd /
 runuser -u minicloud -- /opt/minicloud/.venv/bin/python -m minicloud backup --data-dir /var/lib/minicloud "/var/backups/minicloud/$(date +%Y-%m-%d-%H%M%S).tar"
 ```
 
-- **A backup contains secret keys**, as well as all the objects, functions with their environment variables and recent logs, schedules, and events that are waiting or have failed. After restoring, waiting events are delivered, so functions may run again for objects that they had already dealt with. Schedules make up for the time since the backup with one run each, and any that were deleted since then are back. Only its owner can read it. Keep it that way for any copies, and encrypt those that leave the machine.
+- **A backup contains secret keys**, as well as all the objects, functions with their environment variables and recent logs, schedules, databases, and events that are waiting or have failed. It doesn't contain the master passwords of databases, but does contain hashes of them. After restoring, waiting events are delivered, so functions may run again for objects that they had already dealt with. Schedules make up for the time since the backup with one run each, and any that were deleted since then are back. Only its owner can read it. Keep it that way for any copies, and encrypt those that leave the machine.
 - **Copy backups to another machine.** One on the same disk doesn't help when the disk fails. [Backing up off-site](#backing-up-off-site) does this every night.
 - **Back up `/etc/minicloud/minicloud.env` too.** It has the admin's secret, which isn't in the data.
-- Every backup is complete, so it takes as much space as the objects do. Old ones are not removed for you.
+- Every backup is complete, so it takes as much space as the objects and databases do. Old ones are not removed for you.
 - A backup on the same disk as the data is refused if it would leave less than 1,024 MiB free, so that the server can keep working. If you change `--min-free-mib` for the server, add the same option to this command.
+- **Databases need twice the space while a backup is made,** because each is first copied beside the backup. Changes made during the copy are in it too, and take up more. A database can be used in the meantime. If one is just starting or stopping, the backup waits for up to 5 minutes, and then fails.
+- Each database is copied at a slightly different time, and before the objects. So a program that stores something in a database and a bucket at once can find an object that its database doesn't know about.
 - Objects and functions' code deleted during a backup take up space until it finishes.
-- The image that functions run in isn't included. On a new machine, follow [Running functions](#running-functions).
+- The images that functions and databases run in aren't included. On a new machine, follow [Running functions](#running-functions).
 - The file appears under its name only once it is complete. If the command is killed, it can leave a hidden directory next to it, which you can remove.
 
 **Don't copy `/var/lib/minicloud` while the server is running.** The database and the object files may not match, and nothing tells you so. A copy made while the server is stopped is safe if it has everything.
@@ -251,7 +263,7 @@ systemctl enable --now minicloud-offsite-backup.timer
 ```
 
 - Nothing tells you when a backup fails. `systemctl status minicloud-offsite-backup` shows the last one, and `journalctl -u minicloud-offsite-backup` those before.
-- The disk needs room for one more copy of the data while a backup is made.
+- The disk needs room for one more copy of the data while a backup is made, and for two more of the databases.
 - Someone who takes over this machine can delete the off-site backups too, because the key is on it.
 
 To restore, fetch the newest one:
@@ -293,6 +305,8 @@ A line with `schedule` and `exception` means that the next run of that schedule 
 
 Each attempt to deliver an event to a function has a line too, with `event`, `function`, `attempt` and `result`. The result is `succeeded`, `retrying` if there will be another attempt, `failed` if that was the last, or `postponed` if this machine couldn't run the function. The reason for the last is its `exception`, and it doesn't count as an attempt. The line is written once the queue has stored the result. If it can't, for example because the disk is full, there are lines with only `event` and `exception` until it can. The function doesn't run again in the meantime, unless the server is restarted.
 
+A line with `database` and `problem` says why a database isn't running, or was restarted.
+
 To find the lines about one request, or all failures inside the server:
 
 ```bash
@@ -316,4 +330,8 @@ journalctl -u minicloud -o cat | grep '"exception"'
 | A schedule doesn't run its function | Check its `State` and time zone with `get_schedule`. Look for lines with the function's name as `function`, and [failed events](#failed-events). `AccessDeniedException` means that the schedule's role doesn't allow it |
 | Invoking a function gives a `TooManyRequestsException` | As many are running as `--max-functions` allows |
 | `Podman ignores the limits` | Copy the service file again. If you changed it, it needs `Delegate=yes` and `DelegateSubgroup=server` |
+| Creating a database gives an `InternalFailure` | The line has the reason as its `exception`. Follow [Running functions](#running-functions) if something is missing |
+| A database stays in `creating` or `starting`, or is `failed` | Look for lines with its name as `database` |
+| A database is `storage-full` | Increase its `AllocatedStorage` with `modify_db_instance`, or [free some disk space](#free-disk-space) |
+| A database is `insufficient-capacity` | Set a higher `--max-database-memory`, or stop another database and restart the service |
 | `could not remove a file` | Harmless. The server tries again when it next starts |

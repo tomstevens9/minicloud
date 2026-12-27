@@ -14,7 +14,7 @@ The provider works only with the names of real AWS regions, not with the server'
 
 For a server that runs as a service, add `MINICLOUD_REGION=eu-west-2` to `/etc/minicloud/minicloud.env` and restart it. The name has no other meaning, and nothing is sent to AWS.
 
-If the server is already in use, changing its region also changes the ARNs of its functions and schedules. Afterwards, policies that name the old region no longer match, and clients must use the new region.
+If the server is already in use, changing its region also changes the ARNs of its functions, schedules and databases. Afterwards, policies that name the old region no longer match, and clients must use the new region.
 
 ## Connecting
 
@@ -34,7 +34,7 @@ Both tools remember what they have created in a file called the state. This exam
 
 The backend needs `skip_s3_checksum`. Without it, Terraform can't save a state of more than about 5 MB, because it uploads one in parts with checksums that the server doesn't support. The server still verifies every upload, because its signature covers the contents.
 
-**The state contains secrets in plain text**, such as the secrets of access keys. Only people who may see all of them should be able to read that bucket.
+**The state contains secrets in plain text**, such as the secrets of access keys and the passwords of databases. Only people who may see all of them should be able to read that bucket.
 
 ## An example
 
@@ -168,6 +168,7 @@ After a change to the configuration or `function.zip`, `tofu apply` changes only
 | `aws_iam_user`, `aws_iam_user_policy`, `aws_iam_access_key` | |
 | `aws_iam_role`, `aws_iam_role_policy` | |
 | `aws_lambda_function` | Only with `filename`. Set `source_code_hash` too, or a change to the code goes unnoticed |
+| `aws_db_instance` | Only PostgreSQL. [Databases](databases.md#with-opentofu-or-terraform) has an example, and the settings that it needs |
 | `aws_scheduler_schedule` | Only for functions, and with `flexible_time_window` set to `OFF` |
 
 These don't work, so modules written for AWS that need them fail with `NotImplemented`:

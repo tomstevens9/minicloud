@@ -11,6 +11,7 @@ import asyncio
 import json
 import logging
 import os
+import resource
 import shutil
 import signal
 import socket
@@ -25,18 +26,20 @@ from types import FrameType
 import uvicorn
 from starlette.types import ASGIApp
 
-from minicloud import events, functions, identity, storage
+from minicloud import databases, events, functions, identity, storage
 from minicloud.backup import BackupError, Snapshot, back_up, is_unfinished, restore
 from minicloud.console import Console
 from minicloud.database import NewerDataDirectory
+from minicloud.databases import Databases, DatabasesUnavailable
 from minicloud.doc_site import DocSite
 from minicloud.events import Events
-from minicloud.functions import Functions, FunctionsUnavailable
+from minicloud.functions import API_PORT, Functions, FunctionsUnavailable
 from minicloud.gateway import Gateway
 from minicloud.identity import AccessKey, Identity
 from minicloud.logs import configure_logging
 from minicloud.management import Management
 from minicloud.settings import (
+    CopySettings,
     SettingsError,
     load_build_settings,
     load_copy_settings,
@@ -71,7 +74,7 @@ def _copy(command: str, arguments: Sequence[str]) -> None:
         sys.exit(f"minicloud: {error}")
     try:
         if command == "backup":
-            back_up(settings.data_dir, settings.file, _snapshots(), settings.min_free)
+            back_up(settings.data_dir, settings.file, _snapshots(settings), settings.min_free)
         else:
             restore(settings.data_dir, settings.file)
     except NewerDataDirectory:
@@ -80,7 +83,7 @@ def _copy(command: str, arguments: Sequence[str]) -> None:
         sys.exit(f"minicloud: {error}")
 
 
-def _snapshots() -> dict[str, Snapshot]:
+def _snapshots(settings: CopySettings) -> dict[str, Snapshot]:
     """How to copy each component, in this order."""
     newest_event = 0
 
@@ -96,7 +99,17 @@ def _snapshots() -> dict[str, Snapshot]:
         with events.snapshot(directory, scratch, newest_event) as files:
             yield files
 
+    @contextmanager
+    def of_databases(directory: Path, scratch: Path) -> Iterator[Mapping[str, tuple[Path, int]]]:
+        same_disk = directory.stat().st_dev == scratch.stat().st_dev
+        min_free = settings.min_free if same_disk else 0
+        with databases.snapshot(directory, scratch, min_free) as files:
+            yield files
+
     return {
+        # First, because it takes the longest. Whatever else is stored in the meantime is in the
+        # backup too, but a function's changes to a database and a bucket may not both be.
+        "databases": of_databases,
         "storage": of_storage,
         "identity": identity.snapshot,
         "functions": functions.snapshot,
@@ -108,10 +121,14 @@ def _snapshots() -> dict[str, Snapshot]:
 def _build_runtime(arguments: Sequence[str]) -> None:
     update = load_build_settings(arguments)
     try:
-        built = asyncio.run(functions.build_image(update=update))
-    except FunctionsUnavailable as error:
+        for purpose, build in {
+            "functions": functions.build_image,
+            "databases": databases.build_image,
+        }.items():
+            built = asyncio.run(build(update=update))
+            print(f"{'built the' if built else 'there already is an'} image for {purpose}")
+    except (FunctionsUnavailable, DatabasesUnavailable) as error:
         sys.exit(f"minicloud: {error}")
-    print("built the image" if built else "there is an image already")
 
 
 def _print_failed_events(arguments: Sequence[str]) -> None:
@@ -159,17 +176,27 @@ def _start(arguments: Sequence[str]) -> None:
         )
     admin = AccessKey(settings.admin_access_key_id, settings.admin_secret_access_key)
     signal.signal(signal.SIGTERM, _exit)
+    _allow_many_open_files()
     runtime_dir = _make_runtime_dir()
     try:
         try:
             # First, because it makes sure that no other server is using the data directory.
             objects = Storage(settings.data_dir / "storage", settings.min_free)
             users = Identity(admin, settings.data_dir / "identity")
+            instances = Databases(
+                settings.data_dir / "databases",
+                runtime_dir / "databases",
+                settings.region,
+                min_free=settings.min_free,
+                max_memory=settings.max_database_memory,
+                reserved_ports={settings.port, settings.management_port, API_PORT},
+            )
             code = Functions(
                 settings.data_dir / "functions",
                 users,
                 settings.region,
                 runtime_dir / "api",
+                instances.sockets,
                 settings.min_free,
                 settings.max_functions,
             )
@@ -192,15 +219,28 @@ def _start(arguments: Sequence[str]) -> None:
             _listen_for_functions(runtime_dir / "api"),
         ]
         management_socket = _listen(settings.host, settings.management_port)
-        gateway = Gateway(users, objects, code, queue.schedules, settings.region)
+        gateway = Gateway(users, objects, code, queue.schedules, instances, settings.region)
         management = Management(
-            [objects.check, users.check, code.check, queue.check],
+            [objects.check, users.check, code.check, queue.check, instances.check],
             Console(users, objects, code, queue, settings.region),
             DocSite(settings.docs_dir),
         )
-        asyncio.run(_serve(code, queue, (gateway, api_sockets), (management, [management_socket])))
+        asyncio.run(
+            _serve(
+                code, queue, instances, (gateway, api_sockets), (management, [management_socket])
+            )
+        )
     finally:
         shutil.rmtree(runtime_dir, ignore_errors=True)
+
+
+def _allow_many_open_files() -> None:
+    """Every client of a database needs two, and systems often allow only 1,024 at first.
+
+    That is for programs that use select(), which this one doesn't.
+    """
+    _, most = resource.getrlimit(resource.RLIMIT_NOFILE)
+    resource.setrlimit(resource.RLIMIT_NOFILE, (most, most))
 
 
 def _make_runtime_dir() -> Path:
@@ -262,10 +302,13 @@ class _ApiServer(uvicorn.Server):
 async def _serve(
     functions: Functions,
     events: Events,
+    databases: Databases,
     gateway: tuple[ASGIApp, list[socket.socket]],
     management: tuple[ASGIApp, list[socket.socket]],
 ) -> None:
     await _remove_containers(functions)
+    # They take a while, and nothing else has to wait for them.
+    await databases.start()
     try:
         # Shorter in total than most supervisors wait before killing a process. When told to stop,
         # uvicorn stops the last one first, which then passes the signal on to the other.
@@ -274,7 +317,8 @@ async def _serve(
             uvicorn.Server(_config(management[0], stop_within=1)).serve(management[1]),
         )
     finally:
-        await _remove_containers(functions)
+        # Afterwards, because functions that may still finish can be using them.
+        await asyncio.gather(_remove_containers(functions), databases.stop())
 
 
 async def _remove_containers(functions: Functions) -> None:
