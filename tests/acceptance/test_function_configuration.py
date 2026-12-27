@@ -13,6 +13,7 @@ import uuid
 from typing import TYPE_CHECKING, Any
 
 import pytest
+from botocore.awsrequest import AWSRequest
 from botocore.exceptions import ClientError
 from mypy_boto3_lambda import LambdaClient
 
@@ -94,6 +95,31 @@ def test_environment_can_be_removed(
     functions.update_function_configuration(FunctionName=function.name, Environment=environment)
 
     assert "Environment" not in configuration(functions, function.name)
+
+
+@pytest.mark.parametrize(
+    "environment", ["[]", '""', "false", '{"Variables": []}', '{"Variables": ""}']
+)
+def test_malformed_environment_changes_nothing(
+    server: Server, function: Function, environment: str
+) -> None:
+    """boto3 refuses to send these, so the body is replaced before it is signed.
+
+    AWS documents Environment and Variables as objects, but not the error for anything else.
+    """
+    functions = server.functions()
+    before = configuration(functions, function.name)
+
+    def replace_body(request: AWSRequest, **_: Any) -> None:
+        if request.method == "PUT":
+            request.data = f'{{"Environment": {environment}}}'.encode()
+
+    functions.meta.events.register("before-sign.lambda", replace_body)
+    with pytest.raises(ClientError) as caught:
+        functions.update_function_configuration(FunctionName=function.name)
+
+    assert_error(caught.value, "InvalidParameterValueException", 400)
+    assert configuration(functions, function.name) == before
 
 
 def test_role_can_be_changed(server: Server, functions: LambdaClient, function: Function) -> None:

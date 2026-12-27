@@ -72,6 +72,23 @@ def test_object_may_have_the_standard_storage_class(s3: S3Client, bucket: str) -
     assert entry["StorageClass"] == "STANDARD"
 
 
+def test_multipart_upload_may_have_the_standard_storage_class(s3: S3Client, bucket: str) -> None:
+    """test_multipart.py has another class. The provider sends this one to change an object."""
+    upload = s3.create_multipart_upload(Bucket=bucket, Key="key", StorageClass="STANDARD")
+    part = s3.upload_part(
+        Bucket=bucket, Key="key", UploadId=upload["UploadId"], PartNumber=1, Body=b"body"
+    )
+    s3.complete_multipart_upload(
+        Bucket=bucket,
+        Key="key",
+        UploadId=upload["UploadId"],
+        MultipartUpload={"Parts": [{"PartNumber": 1, "ETag": part["ETag"]}]},
+    )
+
+    [entry] = s3.list_objects_v2(Bucket=bucket)["Contents"]
+    assert entry["StorageClass"] == "STANDARD"
+
+
 def client_with_operation_name(server: Server, name: str) -> S3Client:
     """A client that says what its requests are for, as AWS's SDK for Go does."""
     client = server.client()

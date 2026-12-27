@@ -536,10 +536,16 @@ def _role(parameters: _Parameters) -> str:
 
 
 def _variables(parameters: _Parameters) -> Mapping[str, str]:
-    environment = parameters.get("Environment") or {}
+    # Only null is as good as nothing. Taking an empty list or string for an empty object would let
+    # a malformed update remove every variable.
+    environment = parameters.get("Environment")
+    if environment is None:
+        return {}
     if not isinstance(environment, dict) or environment.keys() - {"Variables"}:
         raise _invalid("Environment may contain only Variables.")
-    variables = environment.get("Variables") or {}
+    variables = environment.get("Variables")
+    if variables is None:
+        return {}
     if not isinstance(variables, dict) or not all(
         isinstance(value, str) for value in variables.values()
     ):

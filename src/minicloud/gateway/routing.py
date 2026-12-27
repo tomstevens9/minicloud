@@ -83,13 +83,14 @@ _NOTIFICATION_OPERATIONS = {
         headers=_BODY_CHECKSUMS,
     ),
 }
+_STANDARD_STORAGE = {"x-amz-storage-class": "STANDARD"}
 _OBJECT_OPERATIONS = {
     "PUT": Operation(
         "PutObject",
         "s3:PutObject",
         objects.put_object,
         headers=_BODY_CHECKSUMS | {"if-none-match", "x-amz-checksum-sha256"},
-        default_headers={"x-amz-storage-class": "STANDARD"},
+        default_headers=_STANDARD_STORAGE,
         accepts_metadata=True,
     ),
     "GET": Operation(
@@ -112,6 +113,7 @@ _CREATE_UPLOAD = Operation(
     multipart.create_multipart_upload,
     query=frozenset({"uploads"}),
     headers=frozenset({"x-amz-checksum-algorithm", "x-amz-checksum-type"}),
+    default_headers=_STANDARD_STORAGE,
     accepts_metadata=True,
 )
 # These have an uploadId parameter.

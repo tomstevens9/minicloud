@@ -166,7 +166,7 @@ Operations that only report what this server doesn't have:
 
 Settings accepted only with the value that asks for what happens anyway. Any other value is still refused:
 
-- CreateBucket with the ACL `private`, and PutObject with the storage class `STANDARD`.
+- CreateBucket with the ACL `private`, and PutObject and CreateMultipartUpload with the storage class `STANDARD`.
 - CreateUser and CreateRole with the path `/`, and CreateRole with a `MaxSessionDuration` of 3600, which is then also returned.
 - The query parameter `x-id`, when it names the operation that the rest of the request asks for.
 
@@ -208,7 +208,7 @@ An unsupported operation or setting returns an error. It never silently succeeds
 - A wildcard in a policy's ARN never matches past a colon, except in the last part of the ARN. AWS says that one at the end of any part can. That would let a key in one bucket be named so that it matches a policy meant for another.
 - PutObject checks a SHA-256 checksum, but GetObject and HeadObject don't return it later, as they do a CRC32. Other operations don't accept one.
 - `If-None-Match` works only for PutObject, and not for CompleteMultipartUpload. When uploads and deletions happen at once, AWS can return a 409 `ConditionalRequestConflict`. We never do, because they are strictly one after the other.
-- What the `hashicorp/aws` provider can't do here, because it needs something that we don't have: any region that isn't one of AWS's, tags, descriptions of roles and functions, managed policies, `force_destroy`, separate resources for settings of a bucket, `aws_lambda_permission`, code for functions in S3, and data sources that use STS.
+- What the `hashicorp/aws` provider can't do here, because it needs something that we don't have: any region that isn't one of AWS's, renaming a user, tags, descriptions of roles and functions, managed policies, `force_destroy`, separate resources for settings of a bucket, `aws_lambda_permission`, code for functions in S3, and data sources that use STS.
 - Functions run only on `python3.14`, and their code must be in the request rather than in S3. GetFunction doesn't return a link to download it.
 - Functions have no descriptions, tags, layers, versions, aliases or revision IDs. ListVersionsByFunction lists only `$LATEST`. Asking for any of these, or for an asynchronous or dry-run invocation, returns `NotImplemented`, which is not a Lambda error in AWS.
 - A function gets at most one CPU, whatever its memory. AWS gives more CPU to functions with more memory.
@@ -252,7 +252,7 @@ Observed from OpenTofu 1.13.13 with version 6.75.0 of the `hashicorp/aws` provid
 - With the region `home-1`, the provider signs IAM and Lambda requests for `us-east-1`, and refuses ARNs that contain `home-1`. With `eu-west-2` or `us-east-1`, it signs them for that region.
 - S3 requests for objects have an `x-id` query parameter, such as `x-id=PutObject`.
 - After creating a bucket, the provider reads its policy, ACL, versioning, encryption and similar settings. It accepts `NotImplemented` as the answer to all of them. For IAM and Lambda, it doesn't.
-- State is uploaded with `x-amz-checksum-sha256`, unless `skip_s3_checksum` is set. With `use_lockfile`, the lock is an object written with `If-None-Match`.
+- State is uploaded with `x-amz-checksum-sha256`, unless `skip_s3_checksum` is set. Terraform 1.17.3 uploads a state of more than 5 MB in parts, whose SHA-256 checksums we don't support, so the guide sets `skip_s3_checksum`. OpenTofu uploads it in one piece. With `use_lockfile`, the lock is an object written with `If-None-Match`.
 
 Signature Version 4 needs the original secret key, so access keys can't be stored as hashes. Restrict the data directory to the server's user.
 

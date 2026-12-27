@@ -90,6 +90,7 @@ EVERYTHING = (
     SETTINGS
     + """
 variable "content" { default = "first" }
+variable "large" { default = "large-1" }
 variable "suffix" { default = ".png" }
 variable "action" { default = "s3:GetObject" }
 variable "services" {
@@ -122,7 +123,7 @@ resource "aws_s3_object" "all" {
 resource "aws_s3_object" "large" {
   bucket = aws_s3_bucket.all.id
   key    = "large"
-  source = "large"
+  source = var.large
 }
 
 resource "aws_s3_bucket_notification" "all" {
@@ -208,6 +209,7 @@ resource "aws_scheduler_schedule" "all" {
 
 CHANGES = {
     "content": "second",
+    "large": "large-2",
     "suffix": ".jpg",
     "action": "s3:PutObject",
     "services": '["lambda.amazonaws.com", "scheduler.amazonaws.com"]',
@@ -391,7 +393,8 @@ def test_every_resource(installation: Installation, tool: Tool) -> None:
     write_zip(tool.directory / "second.zip", {"main.py": "def handler(event, context): return 2"})
 
     large = os.urandom(12 * 1024 * 1024)
-    (tool.directory / "large").write_bytes(large)
+    (tool.directory / "large-1").write_bytes(os.urandom(12 * 1024 * 1024))
+    (tool.directory / "large-2").write_bytes(large)
 
     with ExitStack() as running:
         server = running.enter_context(installation.run(region=REGION))
@@ -402,8 +405,8 @@ def test_every_resource(installation: Installation, tool: Tool) -> None:
         before = functions.get_function_configuration(FunctionName="everything")
         role = iam.get_role(RoleName="everything")["Role"]
 
-        # All but the bucket, the large object, the user, its key and the scheduler's role.
-        assert tool.apply(server, CHANGES) == "0 added, 7 changed, 0 destroyed"
+        # All but the bucket, the user, its key and the scheduler's role.
+        assert tool.apply(server, CHANGES) == "0 added, 8 changed, 0 destroyed"
         # On another port, which the state must not depend on.
         running.close()
         server = running.enter_context(installation.run(region=REGION))
@@ -501,6 +504,30 @@ def test_only_one_apply_at_a_time(installation: Installation, tool: Tool) -> Non
         assert [entry["Key"] for entry in listed] == ["folder/terraform.tfstate"]
         tool.assert_nothing_to_do(server, {"value": "first"})
         assert tool.apply(server, {"value": "second"}) == "0 added, 1 changed, 0 destroyed"
+
+
+def test_large_state(installation: Installation, tool: Tool) -> None:
+    """Terraform uploads a state of more than 5 MB in parts, for which it needs the guide's setting.
+
+    Without skip_s3_checksum, it asks for SHA-256 checksums of the parts.
+    """
+    assert re.search(r"^    skip_s3_checksum += true$", GUIDE.read_text(), re.M)
+    (tool.directory / "main.tf").write_text(
+        ONLY_STATE.replace(
+            "use_lockfile = true", "use_lockfile = true\n    skip_s3_checksum = true"
+        )
+        .replace('variable "value" {}', "")
+        .replace("var.value", 'file("value")')
+    )
+    # The state has it twice: as the input and as the output.
+    (tool.directory / "value").write_text("x" * 3 * 1024 * 1024)
+    with installation.run(region=REGION) as server:
+        create_state_bucket(server)
+        tool.run(server, "init")
+        assert tool.apply(server) == "1 added, 0 changed, 0 destroyed"
+        [entry] = client(server, "s3").list_objects_v2(Bucket="state")["Contents"]
+        assert entry["Size"] > 5 * 1024 * 1024
+        tool.assert_nothing_to_do(server)
 
 
 def wait_for_lock(s3: Any) -> None:

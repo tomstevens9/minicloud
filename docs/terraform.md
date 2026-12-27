@@ -32,6 +32,8 @@ Without `AWS_ENDPOINT_URL`, they would talk to AWS itself. AWS doesn't know the 
 
 Both tools remember what they have created in a file called the state. This example keeps it in a bucket, which has to exist first. With `boto3` and the client from the [quickstart](../README.md#quickstart), in the new region, `s3.create_bucket(Bucket="state", CreateBucketConfiguration={"LocationConstraint": "eu-west-2"})` creates it.
 
+The backend needs `skip_s3_checksum`. Without it, Terraform can't save a state of more than about 5 MB, because it uploads one in parts with checksums that the server doesn't support. The server still verifies every upload, because its signature covers the contents.
+
 **The state contains secrets in plain text**, such as the secrets of access keys. Only people who may see all of them should be able to read that bucket.
 
 ## An example
@@ -56,6 +58,7 @@ terraform {
     skip_credentials_validation = true
     skip_requesting_account_id  = true
     skip_metadata_api_check     = true
+    skip_s3_checksum            = true
   }
 }
 
@@ -170,6 +173,7 @@ After a change to the configuration or `function.zip`, `tofu apply` changes only
 These don't work, so modules written for AWS that need them fail with `NotImplemented`:
 
 - tags, including the provider's `default_tags`, and descriptions of roles and functions
+- renaming an `aws_iam_user`. The tools delete the user's access keys before they find out, so an `apply` that fails like this leaves the user without them. To replace the user instead, add `-replace` with its address, such as `tofu apply -replace=aws_iam_user.photographer`
 - managed policies: `aws_iam_policy` and the resources that attach one
 - `force_destroy`
 - `aws_lambda_permission`, which isn't needed, because a bucket can trigger any function
