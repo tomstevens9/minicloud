@@ -211,8 +211,15 @@ def test_large_image(installation: Installation, docker: Tool, podman: Tool) -> 
         while stored_bytes(server.data_dir) < 50 * MIB:
             assert interrupted.poll() is None, "Docker pushed nothing"
             time.sleep(0.05)
-        interrupted.terminate()
-        interrupted.wait(timeout=30)
+        # Ending `podman exec` would leave it running in the container.
+        *in_container, _ = docker.command
+        subprocess.run([*in_container, "pkill", "-f", "docker push"], check=True)
+        assert interrupted.wait(timeout=30)
+        time.sleep(1)
+        arrived = stored_bytes(server.data_dir)
+        assert arrived < 1024 * MIB
+        time.sleep(1)
+        assert stored_bytes(server.data_dir) == arrived
         assert ecr.list_images(repositoryName=repository)["imageIds"] == []
         pushed = succeed(docker.push(image))
         [digest] = set(re.findall(r"digest: (sha256:[0-9a-f]{64})", pushed))

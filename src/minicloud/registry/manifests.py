@@ -6,6 +6,7 @@ https://distribution.github.io/distribution/spec/manifest-v2-2/
 """
 
 import json
+import re
 from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Any
@@ -21,6 +22,8 @@ _LISTS = {
     "application/vnd.oci.image.index.v1+json",
     "application/vnd.docker.distribution.manifest.list.v2+json",
 }
+# Any text that can be a header. Clients don't agree on more than that.
+_MEDIA_TYPE = re.compile(r"[ -~]{1,255}")
 
 
 @dataclass(frozen=True)
@@ -58,10 +61,12 @@ def _read_image(document: Mapping[str, Any], *, unexpected: str) -> Contents:
         raise InvalidManifest("The manifest has no config.")
     layers = [layer for layer in _entries(document, "layers") if not _is_elsewhere(layer)]
     artifact = document.get("artifactType") or config.get("mediaType")
+    if artifact is not None and not (isinstance(artifact, str) and _MEDIA_TYPE.fullmatch(artifact)):
+        raise InvalidManifest("The artifactType and the config's mediaType must be media types.")
     return Contents(
         layers=frozenset(_digest(entry) for entry in [config, *layers]),
         images=frozenset(),
-        artifact_media_type=artifact if isinstance(artifact, str) else None,
+        artifact_media_type=artifact,
     )
 
 

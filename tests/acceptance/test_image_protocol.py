@@ -394,6 +394,9 @@ def test_invalid_manifest(ecr: ECRClient, images: ImageClient, repository: str) 
         (changed(layers=[1]), MANIFEST),
         (changed(layers=[bad_layer]), MANIFEST),
         (changed(config=None), MANIFEST),
+        # Half of a character, which JSON allows.
+        (changed(config={**document["config"], "mediaType": "\ud800"}), MANIFEST),
+        (changed(artifactType="\ud800"), MANIFEST),
         # Its own media type is another one.
         (image.manifest, DOCKER_MANIFEST),
         (image.manifest, INDEX),
