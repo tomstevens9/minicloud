@@ -16,7 +16,7 @@ from starlette.types import Receive, Scope, Send
 from minicloud.databases import Databases, DatabasesError, DatabasesUnavailable
 from minicloud.events import ScheduleError, Schedules
 from minicloud.functions import Functions, FunctionsError, FunctionsUnavailable
-from minicloud.gateway import iam, lambda_api, rds, scheduler_api
+from minicloud.gateway import iam, lambda_api, rds, scheduler_api, ssm
 from minicloud.gateway.call import Call, arn
 from minicloud.gateway.errors import RequestError, S3Error
 from minicloud.gateway.json_api import json_error
@@ -24,6 +24,7 @@ from minicloud.gateway.routing import check_headers, choose_operation, parse_que
 from minicloud.gateway.signature import SignedRequest, authenticate, signed_service
 from minicloud.gateway.xml import render
 from minicloud.identity import Identity, IdentityError
+from minicloud.parameters import Parameters, ParametersError
 from minicloud.request_body import TrackedReceive, finish_body
 from minicloud.storage import (
     BucketExists,
@@ -75,11 +76,13 @@ class Gateway:
         functions: Functions,
         schedules: Schedules,
         databases: Databases,
+        parameters: Parameters,
         region: str,
     ) -> None:
         self._identity = identity
         self._lambda = lambda_api.LambdaApi(identity, functions, region)
         self._scheduler = scheduler_api.SchedulerApi(identity, schedules, region)
+        self._ssm = ssm.SsmApi(identity, parameters, region)
         self._databases = databases
         self._storage = storage
         self._functions = functions
@@ -139,6 +142,8 @@ class Gateway:
                 return await self._lambda.respond(request, signed, request_id)
             if service == "scheduler":
                 return await self._scheduler.respond(request, signed)
+            if service == "ssm":
+                return await self._ssm.respond(request, signed)
             return await self._respond_as_s3(request, signed, service, request_id)
         except (FunctionsUnavailable, DatabasesUnavailable) as error:
             # The client can't do anything about this, so the reason is for the log.
@@ -151,6 +156,7 @@ class Gateway:
             FunctionsError,
             ScheduleError,
             DatabasesError,
+            ParametersError,
         ) as error:
             refusal = error
         except ClientDisconnect:
@@ -166,6 +172,10 @@ class Gateway:
             described = scheduler_api.describe_error(refusal)
             entry["error"] = described.code
             return json_error(described)
+        if service == "ssm":
+            described = ssm.describe_error(refusal)
+            entry["error"] = described.code
+            return ssm.error_response(described)
         if service == "iam":
             described = iam.describe_error(refusal)
             body = iam.render_error(described, request_id)

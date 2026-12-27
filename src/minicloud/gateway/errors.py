@@ -1,10 +1,11 @@
-"""The errors that S3, IAM, Lambda, Scheduler and RDS report.
+"""The errors that S3, IAM, Lambda, Scheduler, RDS and Systems Manager report.
 
 https://docs.aws.amazon.com/AmazonS3/latest/API/API_Error.html
 https://docs.aws.amazon.com/IAM/latest/APIReference/CommonErrors.html
 https://docs.aws.amazon.com/lambda/latest/api/CommonErrors.html
 https://docs.aws.amazon.com/scheduler/latest/APIReference/CommonErrors.html
 https://docs.aws.amazon.com/AmazonRDS/latest/APIReference/CommonErrors.html
+https://docs.aws.amazon.com/systems-manager/latest/APIReference/CommonErrors.html
 """
 
 from collections.abc import Mapping
@@ -160,6 +161,29 @@ _RDS_ERRORS = {
 }
 
 
+_SSM_ERRORS = {
+    "AccessDeniedException": 403,
+    "HierarchyLevelLimitExceededException": 400,
+    "InternalServerError": 500,
+    "InvalidFilterKey": 400,
+    "InvalidFilterOption": 400,
+    "InvalidFilterValue": 400,
+    "InvalidNextToken": 400,
+    "InvalidResourceId": 400,
+    "InvalidResourceType": 400,
+    # Not in AWS's list. It is what Lambda says.
+    "InvalidSignatureException": 403,
+    # Not one of AWS's. It is what S3 calls the same thing.
+    "NotImplemented": 501,
+    "ParameterAlreadyExists": 400,
+    "ParameterLimitExceeded": 400,
+    "ParameterNotFound": 400,
+    "RequestEntityTooLargeException": 413,
+    "UnrecognizedClientException": 403,
+    "ValidationException": 400,
+}
+
+
 class RequestError(Exception):
     """A refusal that is reported to the client."""
 
@@ -199,3 +223,8 @@ class SchedulerError(RequestError):
 class RDSError(RequestError):
     def __init__(self, code: str, message: str) -> None:
         super().__init__(code, _RDS_ERRORS[code], message)
+
+
+class SSMError(RequestError):
+    def __init__(self, code: str, message: str) -> None:
+        super().__init__(code, _SSM_ERRORS[code], message)

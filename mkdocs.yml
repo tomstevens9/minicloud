@@ -12,6 +12,7 @@ nav:
   - Getting started: README.md
   - Operating: docs/operations.md
   - Databases: docs/databases.md
+  - Parameters: docs/parameters.md
   - OpenTofu and Terraform: docs/terraform.md
   - Project:
       - Specification: SPEC.md
