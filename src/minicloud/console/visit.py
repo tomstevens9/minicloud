@@ -9,6 +9,7 @@ from minicloud.console.errors import NotAllowed
 from minicloud.events import Events
 from minicloud.functions import Functions
 from minicloud.identity import AccessKey, Identity
+from minicloud.services import Services
 from minicloud.storage import Storage
 
 # How many entries a list has on one page.
@@ -21,6 +22,7 @@ class Visit:
     storage: Storage
     functions: Functions
     events: Events
+    services: Services
     region: str
     request: Request
     request_id: str

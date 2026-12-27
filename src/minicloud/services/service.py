@@ -296,6 +296,10 @@ class Services:
         """It may have been deleted."""
         return self._store.get_service(cluster, name)
 
+    def all_services(self) -> Sequence[Service]:
+        """Those of every cluster that haven't been deleted, the oldest first."""
+        return self._store.all_services()
+
     def list_services(self, cluster: str, *, after: str = "", limit: int) -> Page[Service]:
         return self._store.list_services(cluster, after=after, limit=limit)
 
@@ -305,6 +309,15 @@ class Services:
         """The newest comes first. They are forgotten when the server stops."""
         keeper = self._keepers.get(f"{service.cluster}/{service.name}")
         return keeper.events if keeper else ()
+
+    def logs(self, service: Service) -> Mapping[str, bytes]:
+        """The end of what each container has written, also in earlier tasks of the same family.
+
+        They are forgotten when the server stops.
+        """
+        keeper = self._keepers.get(f"{service.cluster}/{service.name}")
+        logs = dict(keeper.logs) if keeper else {}
+        return {name: log.end() for (family, name), log in logs.items() if family == service.family}
 
     def list_tasks(self, cluster: str, service: str | None = None) -> Sequence[Task]:
         """Those that there are, and the last ones that have stopped."""

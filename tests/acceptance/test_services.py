@@ -198,7 +198,14 @@ def test_register_task_definition(ecs: ECSClient) -> None:
     for sent, got in zip(containers, registered["containerDefinitions"], strict=True):
         assert {name: got[name] for name in sent} == sent
 
-    for reference in (family, f"{family}:1", registered["taskDefinitionArn"]):
+    # The provider would see a setting that nobody sent as a change.
+    [mount] = registered["containerDefinitions"][0]["mountPoints"]
+    del mount["readOnly"]
+    again = register(ecs, family, containers[0] | {"mountPoints": [mount]}, **settings)
+    assert again["containerDefinitions"][0]["mountPoints"] == [mount]
+    mount["readOnly"] = True
+
+    for reference in (f"{family}:1", registered["taskDefinitionArn"]):
         got = ecs.describe_task_definition(taskDefinition=reference)["taskDefinition"]
         assert got == registered
 

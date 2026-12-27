@@ -19,14 +19,14 @@ history. Keep this file short: replace what is out of date, don't add a diary.
 | 10. Databases | Done, reviewed and merged into `main` |
 | 11. Parameters | Done, reviewed and merged into `main` |
 | 12. Image registry | Done, reviewed and merged into `main` |
-| 13. Services | Started. The questions under "Try first" are answered in `SPEC.md` |
+| 13. Services | Built on the branch `milestone-13-services`, waiting for review |
 | 14. Moving recipe-store in | Specified in `SPEC.md`, not started |
 
 ## Next step
 
-Milestone 13, services. The acceptance tests of milestones 10 and 11 were not reviewed by a human before
-the implementation, so that review is still owed. Those of milestone 12 were approved on 27 December
-2026, after the implementation.
+Review and merge milestone 13, then start milestone 14. The acceptance tests of milestones 10, 11 and
+13 were not reviewed by a human before the implementation, so that review is still owed. Those of
+milestone 12 were approved on 27 December 2026, after the implementation.
 
 Milestones 11 to 14 let recipe-store run in Mini cloud. "Gap analysis" in `SPEC.md` says why each is
 needed, and why Home Assistant, UpSnap and Omada stay outside.
@@ -76,6 +76,12 @@ needed, and why Home Assistant, UpSnap and Omada stay outside.
 - Nothing deletes old images by itself. [The guide](docs/images.md) has a script for it.
 - Nothing warns when a database is `failed` or `storage-full`. Only the API and the log say so.
 - The console doesn't show databases.
+- ECS's errors have not been checked against real AWS. See "Decisions made" in `SPEC.md`.
+- Nothing warns when a service keeps failing. Only the console, the API and the log say so.
+- Volumes can fill the disk. The server doesn't limit them, and doesn't stop services when it is nearly
+  full.
+- A backup that is made after the server was killed, and before it starts again, can catch the containers
+  of services while they write.
 - What AWS returns from GetFunctionCodeSigningConfig for a function without code signing has not been
   checked. We return only the function's name, which the `hashicorp/aws` provider accepts.
 
@@ -100,14 +106,18 @@ been fixed. What the server itself lacks belongs in "Known gaps".
   known. A failure in CI on the same day looked the same, but the log wasn't kept.
 - **`test_databases.py::test_invalid_settings` can fail** if a database from the test before it is still
   being deleted, because it compares the lists before and after.
+- **Replaced images of services stay in Podman's store** until someone runs `podman image prune`. Copying
+  the first content of a volume from an image that has a `VOLUME` may also leave an unnamed volume.
+- **Tests that use a server in another region need their own clients,** because the methods of `Server`
+  in `conftest.py` always sign for `home-1`.
 
 ## Working on this machine
 
 - The first run of `test_terraform.py` downloads about 250 MB and keeps it in
   `~/.cache`. Its tests take about 12 minutes, mostly
   because the provider waits for more than a minute after each change of a database.
-- The tests in `test_installation.py`, `test_function*.py`, `test_database*.py` and
-  `test_console*.py` need Podman, and the
+- The tests in `test_installation.py`, `test_function*.py`, `test_database*.py`,
+  `test_service*.py` and `test_console*.py` need Podman, and the
   internet at least once. Those of the console run Chromium in a container of about 1 GB, which the
   first run builds in about a minute.
 - `uv` is in `~/.local/bin`, which may not be on the `PATH`. Without it, `make check` fails with a

@@ -200,7 +200,7 @@ def _mount(given: Mapping[str, Any]) -> Mount:
     return Mount(
         text(given, "sourceVolume"),
         text(given, "containerPath"),
-        _boolean(given, "readOnly", False),
+        _boolean(given, "readOnly", False) if "readOnly" in given else None,
     )
 
 
@@ -591,7 +591,7 @@ def _describe_container(container: ContainerSettings) -> dict[str, object]:
             {
                 "sourceVolume": mount.volume,
                 "containerPath": mount.path,
-                "readOnly": mount.read_only,
+                **({} if mount.read_only is None else {"readOnly": mount.read_only}),
             }
             for mount in container.mounts
         ],

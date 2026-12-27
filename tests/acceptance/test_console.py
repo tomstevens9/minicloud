@@ -23,7 +23,7 @@ from playwright.sync_api import expect
 if TYPE_CHECKING:
     from conftest import Console, Installation, Server, User
 
-PAGES = ["buckets", "users", "roles", "functions", "failed-events"]
+PAGES = ["buckets", "users", "roles", "functions", "failed-events", "services"]
 
 # Long, because the first test also builds the browser's image.
 pytestmark = pytest.mark.timeout(400)
@@ -33,7 +33,7 @@ pytestmark = pytest.mark.timeout(400)
 
 
 def test_admin_signs_in_and_finds_every_page(server: Server, console: Console) -> None:
-    for name in ("Buckets", "Users", "Roles", "Functions", "Failed events"):
+    for name in ("Buckets", "Users", "Roles", "Functions", "Failed events", "Services"):
         console.link(name).click()
         expect(console.page.get_by_role("heading", level=1)).to_have_text(name)
         expect(console.page.get_by_role("alert")).to_have_count(0)
@@ -305,7 +305,7 @@ def test_unknown_page_is_not_found(console: Console) -> None:
     expect(console.page.get_by_role("alert")).to_be_visible()
 
 
-@pytest.mark.parametrize("kind", ["buckets", "users", "roles", "functions"])
+@pytest.mark.parametrize("kind", ["buckets", "users", "roles", "functions", "services"])
 def test_page_about_something_that_does_not_exist(console: Console, kind: str) -> None:
     assert console.open(kind, "does-not-exist").status == 404
     expect(console.page.get_by_role("alert")).to_be_visible()

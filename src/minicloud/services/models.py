@@ -37,7 +37,8 @@ class StopCode(StrEnum):
 class Mount:
     volume: str
     path: str
-    read_only: bool = False
+    read_only: bool | None = None
+    """None means that nobody said, which is the same as False."""
 
 
 @dataclass(frozen=True)

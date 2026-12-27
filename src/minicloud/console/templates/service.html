@@ -1,0 +1,67 @@
+{% extends "layout.html" %}
+{% block title %}Service {{ service.name }}{% endblock %}
+{% block content %}
+<dl>
+<dt>ARN</dt><dd>{{ arn }}</dd>
+<dt>Status</dt><dd>{{ service.status }}</dd>
+<dt>Desired count</dt><dd>{{ service.desired_count }}</dd>
+<dt>Task definition</dt><dd>{{ service.family }}:{{ service.revision }}, since {{ service.deployed_at | time }}</dd>
+</dl>
+<h2>Containers</h2>
+<table>
+<thead><tr><th>Name</th><th>Image</th><th>Memory</th><th>Environment variables</th></tr></thead>
+<tbody>
+{% for container in containers %}
+<tr>
+<td>{{ container.name }}</td>
+<td><code>{{ container.image }}</code></td>
+<td class="short">{{ container.memory }} MiB</td>
+<td>{{ (container.environment + container.secrets) | map(attribute=0) | sort | join(", ") or "None" }}</td>
+</tr>
+{% endfor %}
+</tbody>
+</table>
+<h2>Tasks</h2>
+{% if tasks is none %}
+<p>You need permission for {{ tasks_action }} to see these.</p>
+{% elif tasks %}
+<table>
+<thead><tr><th>Created</th><th>Status</th><th>Task ID</th><th>Why it stopped</th></tr></thead>
+<tbody>
+{% for task in tasks %}
+<tr>
+<td class="short">{{ task.created_at | time }}</td>
+<td>{{ task.status }}</td>
+<td><code>{{ task.id }}</code></td>
+<td>{{ task.stopped_reason or "" }}
+{% for container in task.containers if container.exit_code is not none %}
+<br>{{ container.name }} ended with {{ container.exit_code }}{% if container.reason %}: {{ container.reason }}{% endif %}
+{% endfor %}
+</td>
+</tr>
+{% endfor %}
+</tbody>
+</table>
+{% else %}
+<p>None yet</p>
+{% endif %}
+<h2>Events</h2>
+<ul>
+{% for event in events %}
+<li>{{ event.created_at | time }}: {{ event.message }}</li>
+{% else %}
+<li>None yet</li>
+{% endfor %}
+</ul>
+<h2>Logs</h2>
+{% if logs is none %}
+<p>You need permission for {{ logs_action }} to see these.</p>
+{% else %}
+{% for name, log in logs.items() %}
+<h3>{{ name }}</h3>
+<pre>{{ log }}</pre>
+{% else %}
+<p>None yet</p>
+{% endfor %}
+{% endif %}
+{% endblock %}

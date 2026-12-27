@@ -23,7 +23,7 @@ import subprocess
 import tempfile
 import time
 import zipfile
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from contextlib import ExitStack
 from dataclasses import dataclass
 from pathlib import Path
@@ -36,6 +36,7 @@ import psycopg
 import pytest
 from botocore.exceptions import ClientError
 from image_client import ImageClient, new_image
+from service_client import push_image, wait_until
 
 if TYPE_CHECKING:
     from conftest import Installation, Server
@@ -46,6 +47,7 @@ GUIDE = Path(__file__).parents[2] / "docs" / "terraform.md"
 DATABASE_GUIDE = GUIDE.with_name("databases.md")
 PARAMETER_GUIDE = GUIDE.with_name("parameters.md")
 IMAGE_GUIDE = GUIDE.with_name("images.md")
+SERVICE_GUIDE = GUIDE.with_name("services.md")
 ARCHITECTURE = {"x86_64": "amd64", "aarch64": "arm64"}[platform.machine()]
 PROVIDER_VERSION = "6.75.0"
 
@@ -652,6 +654,124 @@ def test_images(installation: Installation, tool: Tool) -> None:
         ecr.batch_delete_image(repositoryName="strict", imageIds=[{"imageTag": "latest"}])
         tool.run(server, "destroy", "-auto-approve")
         assert ecr.describe_repositories()["repositories"] == []
+
+
+# Stands for both images of the guide. Each start leaves a line in the volume, once the database can
+# be reached, with what only this container should know.
+APP = """
+import json, os, pathlib, signal, socket, sys, time, urllib.parse
+signal.signal(signal.SIGTERM, lambda *_: sys.exit())
+if "DATABASE_URL" in os.environ:
+    database = urllib.parse.urlsplit(os.environ["DATABASE_URL"])
+    socket.create_connection((database.hostname, database.port), timeout=5).close()
+    found = {name: os.environ.get(name) for name in ("LANGUAGE", "VERSION", "TS_AUTHKEY")}
+    found["password"] = database.password
+else:
+    serve = json.loads(pathlib.Path(os.environ["TS_SERVE_CONFIG"]).read_text())
+    found = {"key": os.environ["TS_AUTHKEY"], "serve": serve}
+with open(sys.argv[1], "a") as file:
+    print(json.dumps(found), file=file)
+time.sleep(100000)
+"""
+MAKE_APP = """
+printf %s "$1" > /app.py
+cd /usr/local/bin
+printf '#!/bin/sh\\nexec python3 /app.py /var/lib/tailscale/started\\n' > containerboot
+chmod 755 containerboot
+"""
+
+
+@pytest.mark.timeout(900)
+@pytest.mark.usefixtures("function_runtime")
+def test_services(
+    installation: Installation, tool: Tool, podman: Callable[..., str], runtime_image: str
+) -> None:
+    """The example in the guide: a web app with a database, a secret, a volume and a sidecar."""
+    examples = re.findall(r"^```hcl\n(.*?)^```", SERVICE_GUIDE.read_text(), re.M | re.S)
+    [example] = [text for text in examples if "aws_ecs_service" in text]
+    with socket.socket() as probe:
+        probe.bind(("127.0.0.1", 0))
+        port = probe.getsockname()[1]
+    example, count = re.subn(r"^(  port += )5432$", rf"\g<1>{port}", example, flags=re.M)
+    assert count == 1
+    (tool.directory / "main.tf").write_text(SETTINGS + example)
+
+    def push(server: Server, version: str) -> str:
+        """An image that only differs in one variable."""
+        name = f"app-{time.time_ns()}"
+        podman("run", f"--name={name}", runtime_image, "sh", "-euc", MAKE_APP, "sh", APP)
+        try:
+            command = json.dumps(["python3", "/app.py", "/data/started"])
+            changes = [f"--change=ENV VERSION={version}", f"--change=CMD {command}"]
+            podman("commit", "--quiet", *changes, name, f"localhost/{name}")
+        finally:
+            podman("rm", "--force", name)
+        try:
+            return push_image(server, podman, f"localhost/{name}", client(server, "ecr"))
+        finally:
+            podman("rmi", f"localhost/{name}")
+
+    def started(volume: str) -> list[dict[str, Any]]:
+        files = installation.data_dir / "services" / "volumes" / volume / "data" / "started"
+        content = podman("unshare", "sh", "-c", 'cat "$1" 2> /dev/null || true', "sh", str(files))
+        return [json.loads(line) for line in content.splitlines()]
+
+    def wait_for_starts(count: int) -> dict[str, Any]:
+        """Wait for the web app to start for the `count`th time. Return what it found."""
+        wait_until(lambda: len(started("photos")) >= count, "the web app has started", 90)
+        found = started("photos")
+        assert len(found) == count
+        return found[-1]
+
+    def containers() -> str:
+        """The IDs of those that use an image of this test."""
+        return podman("ps", "--all", "--quiet", *(f"--filter=ancestor={image}" for image in images))
+
+    images: list[str] = []
+    with ExitStack() as running:
+        server = running.enter_context(installation.run(region=REGION))
+        images.append(push(server, "1"))
+        variables = {
+            "image": images[0],
+            "tailscale_image": images[0],
+            "password": "pass-5ecret",
+            "tailscale_key": "key-5ecret",
+        }
+        tool.run(server, "init")
+        assert tool.apply(server, variables) == "8 added, 0 changed, 0 destroyed"
+        first = {"LANGUAGE": "en", "VERSION": "1", "TS_AUTHKEY": None, "password": "pass-5ecret"}
+        assert wait_for_starts(1) == first
+        [sidecar] = wait_until(lambda: started("tailscale"), "the sidecar has started")
+        assert sidecar["key"] == "key-5ecret"
+        assert list(sidecar["serve"]["Web"]) == ["${TS_CERT_DOMAIN}:443"]
+        tool.assert_nothing_to_do(server, variables)
+
+        running.close()
+        server = running.enter_context(installation.run(region=REGION))
+        assert wait_for_starts(2) == first
+        tool.assert_nothing_to_do(server, variables)
+
+        # Another setting, and then another image
+        variables["language"] = "fr"
+        assert tool.apply(server, variables) == "1 added, 1 changed, 1 destroyed"
+        assert wait_for_starts(3) == first | {"LANGUAGE": "fr"}
+        tool.assert_nothing_to_do(server, variables)
+        images.append(push(server, "2"))
+        variables["image"] = images[1]
+        assert tool.apply(server, variables) == "1 added, 1 changed, 1 destroyed"
+        assert wait_for_starts(4) == first | {"LANGUAGE": "fr", "VERSION": "2"}
+        tool.assert_nothing_to_do(server, variables)
+        assert "5ecret" not in server.log_path.read_text()
+
+        assert len(containers().split()) == 2, "the web app and the sidecar"
+        tool.run(server, "destroy", "-auto-approve", *_options(variables))
+        ecs = client(server, "ecs")
+        assert ecs.list_clusters()["clusterArns"] == []
+        assert ecs.list_task_definitions()["taskDefinitionArns"] == []
+        assert containers() == ""
+        # Only the shared volumes are left.
+        assert len(started("photos")) == 4
+    podman("rmi", "--force", "--ignore", *images)
 
 
 def test_only_one_apply_at_a_time(installation: Installation, tool: Tool) -> None:

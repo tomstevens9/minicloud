@@ -9,6 +9,7 @@ from pathlib import Path
 from urllib.parse import quote
 
 import pytest
+from idle_services import make_services
 from starlette.types import Message
 
 from minicloud.console import Console
@@ -18,6 +19,7 @@ from minicloud.events.queue import NewEvent, Queue
 from minicloud.functions import Functions
 from minicloud.identity import AccessKey, Identity, Kind
 from minicloud.management import Management
+from minicloud.parameters import Parameters
 from minicloud.storage import ObjectInfo, ObjectProperties, Storage
 
 ADMIN = AccessKey("admin", "secret")
@@ -61,11 +63,17 @@ class Site:
         self.events = Events(
             directory / "events", self.identity, self.storage, self.functions, "home-1"
         )
-        console = Console(self.identity, self.storage, self.functions, self.events, "home-1")
+        self.parameters = Parameters(directory / "parameters", "home-1")
+        self.services = make_services(directory, self.identity, self.parameters)
+        console = Console(
+            self.identity, self.storage, self.functions, self.events, self.services, "home-1"
+        )
         self.app = Management([], console, DocSite(directory / "site"))
 
     def close(self) -> None:
         self.events.close()
+        self.services.close()
+        self.parameters.close()
         self.functions.close()
         self.storage.close()
         self.identity.close()

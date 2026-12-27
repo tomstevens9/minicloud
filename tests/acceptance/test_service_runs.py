@@ -6,7 +6,6 @@ outlives a kill.
 
 from __future__ import annotations
 
-import json
 import re
 import shutil
 import socket
@@ -20,7 +19,15 @@ from urllib.parse import urlsplit
 
 import pytest
 from botocore.exceptions import ClientError
-from service_client import CLUSTER, Service, connect, container, push_image, wait_until
+from service_client import (
+    CLUSTER,
+    Service,
+    allow_secret,
+    connect,
+    container,
+    push_image,
+    wait_until,
+)
 
 if TYPE_CHECKING:
     from conftest import Database, Installation, Server
@@ -249,32 +256,6 @@ except OSError as error: print(json.dumps(error.strerror))
 
 
 # Secrets
-
-
-def allow_secret(server: Server, name: str) -> str:
-    """A role that may read one parameter."""
-    trust = {
-        "Effect": "Allow",
-        "Principal": {"Service": "ecs-tasks.amazonaws.com"},
-        "Action": "sts:AssumeRole",
-    }
-    role = f"execution-{time.time_ns()}"
-    iam = server.iam()
-    created = iam.create_role(
-        RoleName=role,
-        AssumeRolePolicyDocument=json.dumps({"Version": "2012-10-17", "Statement": trust}),
-    )
-    statement = {
-        "Effect": "Allow",
-        "Action": "ssm:GetParameters",
-        "Resource": f"arn:aws:ssm:home-1:000000000000:parameter{name}",
-    }
-    iam.put_role_policy(
-        RoleName=role,
-        PolicyName="read",
-        PolicyDocument=json.dumps({"Version": "2012-10-17", "Statement": statement}),
-    )
-    return created["Role"]["Arn"]
 
 
 def test_secret(create: Callable[..., Service], server: Server, image: str) -> None:

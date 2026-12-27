@@ -303,7 +303,7 @@ def _start(arguments: Sequence[str]) -> None:
                 images.check,
                 running.check,
             ],
-            Console(users, objects, code, queue, settings.region),
+            Console(users, objects, code, queue, running, settings.region),
             DocSite(settings.docs_dir),
         )
         asyncio.run(

@@ -20,6 +20,7 @@ from botocore.exceptions import ClientError
 
 if TYPE_CHECKING:
     from conftest import Server
+    from mypy_boto3_ecr import ECRClient
 
 CLUSTER = "home"
 ONE_AT_A_TIME = {"minimumHealthyPercent": 0, "maximumPercent": 100}
@@ -37,14 +38,44 @@ def wait_until[T](condition: Callable[[], T], what: str, within_seconds: float =
         time.sleep(0.2)
 
 
-def push_image(server: Server, podman: Callable[..., str], source: str, tag: str = "latest") -> str:
+def push_image(
+    server: Server, podman: Callable[..., str], source: str, ecr: ECRClient | None = None
+) -> str:
     """Push an image from this machine to a new repository. Return its name there."""
-    repository = server.create_repository()
-    [data] = server.ecr().get_authorization_token()["authorizationData"]
+    ecr = ecr or server.ecr()
+    repository = f"image-{uuid.uuid4().hex}"
+    ecr.create_repository(repositoryName=repository)
+    [data] = ecr.get_authorization_token()["authorizationData"]
     credentials = base64.b64decode(data["authorizationToken"]).decode()
-    image = f"{urlsplit(data['proxyEndpoint']).netloc}/{repository}:{tag}"
+    image = f"{urlsplit(data['proxyEndpoint']).netloc}/{repository}:latest"
     podman("push", "--quiet", "--tls-verify=false", f"--creds={credentials}", source, image)
     return image
+
+
+def allow_secret(server: Server, name: str) -> str:
+    """A role that may read one parameter."""
+    trust = {
+        "Effect": "Allow",
+        "Principal": {"Service": "ecs-tasks.amazonaws.com"},
+        "Action": "sts:AssumeRole",
+    }
+    role = f"execution-{time.time_ns()}"
+    iam = server.iam()
+    created = iam.create_role(
+        RoleName=role,
+        AssumeRolePolicyDocument=json.dumps({"Version": "2012-10-17", "Statement": trust}),
+    )
+    statement = {
+        "Effect": "Allow",
+        "Action": "ssm:GetParameters",
+        "Resource": f"arn:aws:ssm:home-1:000000000000:parameter{name}",
+    }
+    iam.put_role_policy(
+        RoleName=role,
+        PolicyName="read",
+        PolicyDocument=json.dumps({"Version": "2012-10-17", "Statement": statement}),
+    )
+    return created["Role"]["Arn"]
 
 
 def container(image: str, source: str = WAIT, **settings: Any) -> dict[str, Any]:

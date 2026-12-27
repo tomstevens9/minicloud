@@ -83,8 +83,8 @@ class Keeper:
         self.stopped: tuple[Task, ...] = ()
         """The newest comes first. Always replaced and never changed, because threads read it."""
         self.events: tuple[Event, ...] = ()
-        self.logs: dict[str, Log] = {}
-        """What containers have written, by name."""
+        self.logs: dict[tuple[str, str], Log] = {}
+        """What containers have written, by the family of their task and their name."""
         self._cluster = service.cluster
         self._name = service.name
         self._containers = containers
@@ -225,6 +225,8 @@ class Keeper:
                 await self._wake.wait()
             return None
         self._user_reason = None
+        # Those of another family are no longer shown.
+        self.logs = {key: log for key, log in self.logs.items() if key[0] == service.family}
         self.current = Task(
             id=uuid.uuid4().hex,
             cluster=service.cluster,
@@ -328,7 +330,7 @@ class Keeper:
                     container, found[container.name], paths, secrets.get(container.name, {})
                 )
             for container in settings.containers:
-                log = self.logs.setdefault(container.name, Log())
+                log = self.logs.setdefault((service.family, container.name), Log())
                 followers[container.name] = await self._containers.start(container.name, log)
                 state = await self._containers.look_at(container.name)
                 if state is None or not state.started:

@@ -11,7 +11,7 @@
 <strong>Mini cloud</strong>
 {% block navigation %}
 <nav>
-{% for title in ["Buckets", "Users", "Roles", "Functions", "Failed events"] %}
+{% for title in ["Buckets", "Users", "Roles", "Functions", "Failed events", "Services"] %}
 <a href="{{ address(title | lower | replace(" ", "-")) }}">{{ title }}</a>
 {% endfor %}
 <a href="/docs/">Documentation</a>

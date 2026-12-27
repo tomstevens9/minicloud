@@ -336,7 +336,7 @@ Run containers that keep running, through part of the ECS API. This milestone is
 | CreateService | `cluster`, `serviceName`, `taskDefinition`, `desiredCount` (0 or 1), `deploymentConfiguration` (only a minimum of 0% and a maximum of 100%), `launchType` (only `EC2`), `schedulingStrategy` (only `REPLICA`), `clientToken`, `enableECSManagedTags` and `enableExecuteCommand` (only false) |
 | UpdateService | `cluster`, `service`, `taskDefinition`, `desiredCount`, `forceNewDeployment`, `deploymentConfiguration` (as above) |
 | DescribeServices, ListServices, DeleteService | `cluster`, `services`, `include`, or `service` and `force` |
-| ListTasks, DescribeTasks, StopTask | `cluster`, `serviceName`, `tasks`, or `task` and `reason` |
+| ListTasks, DescribeTasks, StopTask | `cluster`, `serviceName`, `desiredStatus`, `tasks`, or `task` and `reason` |
 
 | Part of a task definition | Settings |
 |---|---|
@@ -470,6 +470,11 @@ For parameters, images and services:
 - Tasks have no role of their own, so `taskRoleArn` is refused. A program that uses the API needs a user's access key, as a secret.
 - A shared volume belongs to the whole machine, as on an EC2 instance. No API lists or deletes them, so there is a command for it.
 - Restarting Mini cloud restarts every service.
+- The server pulls images with permissions of its own, as an EC2 instance does, so a task needs no `executionRoleArn` for them.
+- Stopped tasks, events and logs of services are kept in memory: the last 10 tasks and 100 events of each service, until the server stops or the service is deleted. AWS keeps stopped tasks for about an hour.
+- A task is described with fewer states than AWS has: `PENDING`, `RUNNING`, `STOPPING` and `STOPPED`.
+- Health checks in a task definition return `NotImplemented`, and one in an image is ignored.
+- Volumes have no limit on their size, and the server doesn't stop services when the disk is nearly full.
 - `wait_for_steady_state` isn't supported in `aws_ecs_service`. It needs ListServiceDeployments and DescribeServiceDeployments.
 
 ## Facts to build on
@@ -598,7 +603,7 @@ For the same, from the source of version 6.75.0 of the `hashicorp/aws` provider.
 For databases:
 
 - **PostgreSQL in rootless Podman**, for the same reasons as functions. The code that runs Podman is a shared module, because components can't use each other's internals.
-- **Databases stop and start with the server.** The alternative is a systemd unit for each, which survives restarts of Mini cloud. That needs a way for an unprivileged server to manage units, and wouldn't work when it is run by hand. On a normal stop, PostgreSQL gets time to shut down cleanly, so the unit's `TimeoutStopSec` is 90 seconds. `upgrade.sh` waits up to a minute for the health check, so that must not wait for the databases to start.
+- **Databases stop and start with the server.** The alternative is a systemd unit for each, which survives restarts of Mini cloud. That needs a way for an unprivileged server to manage units, and wouldn't work when it is run by hand. On a normal stop, PostgreSQL gets time to shut down cleanly, so the unit's `TimeoutStopSec` allows 45 seconds for it. `upgrade.sh` waits up to a minute for the health check, so that must not wait for the databases to start.
 - **Database ports stay on `127.0.0.1`**, also when `--host` is a Tailscale address. Connections aren't encrypted by PostgreSQL, and the firewall rules cover only the ports of the server. Programs on other machines can forward a port through SSH.
 - **Never two servers on one database.** After a crash, the old container must be gone before a new one starts on the same files, or they could be corrupted. PostgreSQL's own lock file can't be relied on between containers, so every container first takes a `flock` on a file beside the data, and keeps it for as long as any of its processes lives. The container's name is also always the same for a data directory, so Podman refuses a second one. Database containers need a label of their own, because functions remove every container with theirs at startup.
 - **Database containers have no network either.** PostgreSQL listens on a Unix socket in a mounted directory, and the server passes connections on from the port. In a function's container, the supervisor does the same, as it does for the API. This keeps databases off the internet, but all traffic goes through Python. With `pgbench` on this machine, one client's transactions took 0.153 ms instead of 0.073 ms, and 16 clients together were no slower than without it.
@@ -631,8 +636,15 @@ For parameters, images and services, before any of it was built:
 - **Uploads of layers that aren't finished are forgotten in a restart.** Docker and Podman never continue them from another connection, but start the layer again.
 - **Errors of ECR that AWS doesn't document:** a wrong signature is `InvalidSignatureException`, as in Lambda. A `maxResults` together with names, and an `imageId` without a tag and digest, are `InvalidParameterException`. None has been checked against real AWS.
 - **Tailscale stays a sidecar**, as it is today. It gives each service a name and a certificate, so Mini cloud needs neither HTTPS nor a load balancer. Its configuration file is written by the container's command from an environment variable, because there are no bind mounts.
-- **Services stop and start with the server**, like databases. `TimeoutStopSec` must allow for the longest `stopTimeout`.
+- **Services stop and start with the server**, like databases. `TimeoutStopSec` allows for the longest `stopTimeout`, 120 seconds, and is 180 seconds in all.
 - **Volumes are copied while their task is paused.** No program can write in the meantime, so the copy is what the disk would hold after a power cut, from which SQLite recovers. Stopping the service would interrupt it for longer.
 - **An image is looked up only for a new deployment.** With tags such as `latest`, a restart could otherwise change the version by surprise, or fail while the internet is down.
 - **Logs: the last 1 MB of each container**, in the console only, with the same permissions as those of functions. The log group is `/ecs/FAMILY`.
+- **AccessDeniedException is 400 for ECS.** The pages of its operations say so, and that of the common errors says 403. Other errors that AWS doesn't document for a case: a taken name of a service, deleting a service that still has a desired count without `force`, and a task that doesn't exist are `InvalidParameterException`, and a bad or unknown task definition is `ClientException`. None has been checked against real AWS.
+- **The addresses of the machine are looked up every 5 seconds,** and blocked in the network of each task. For that long, a task could reach a new address, which matters only if the server listens on all of them. All ports of the machine are closed, not only the management port, because nothing in a task needs the others.
+- **Logs and stopped tasks of services stay in memory.** Writing every line to the disk would wear it out for something that is only looked at when a service fails.
+- **Secrets go through `podman secret`,** because what is in the environment of `podman create` could be read in its arguments or with `podman inspect`. Podman keeps them in a file that only the server's user may read until the task ends.
+- **A new volume starts with what the image has in its place,** and the same owner, as in Docker. Otherwise, a program that doesn't run as root couldn't write to it.
+- **Backups of a stopped server read volumes with `podman unshare`** and a new, empty storage for Podman, since their files belong to users of the containers. The command has no access to the server's own containers. `unshare` doesn't work on Ubuntu, which restricts it with AppArmor. If the server was killed and hasn't started again, its containers may still be writing, and nothing notices.
+- **`remove-volume` is a command of its own,** because no API of AWS would do it. It moves the volume away first, so it can work while the server runs.
 - **No bind mounts, added capabilities or privileged containers.** Each would let whoever may register a task definition go around the other limits.
