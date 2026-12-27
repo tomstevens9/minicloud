@@ -74,10 +74,26 @@ needed, and why Home Assistant, UpSnap and Omada stay outside.
 - What AWS returns from GetFunctionCodeSigningConfig for a function without code signing has not been
   checked. We return only the function's name, which the `hashicorp/aws` provider accepts.
 
+## Pain points
+
+What makes the work slow or error-prone, to be dealt with later. Add to it as you go, and remove what has
+been fixed. What the server itself lacks belongs in "Known gaps".
+
+- **All the tests take about 40 minutes one after the other** here, and 15 in CI. The slowest are
+  Terraform (12 minutes), and `test_schedule_runs.py`, which waits for real minutes to pass.
+- **This machine has too little memory to run many suites at once:** 5.9 GB and no swap. With three at
+  once, the kernel killed one of them and the user session's `dbus`. Two at once are fine. `make check`
+  runs them one after the other, and nothing in the repository helps with running some side by side.
+- **SIGTERM and Ctrl+C stop the server in different ways.** SIGTERM cancels every task, and Ctrl+C lets
+  them finish. A bug hid in that difference during milestone 10, and nearly all tests use SIGTERM.
+- **The `review-branch` skill compares with `main`,** but the local `main` isn't updated when a pull
+  request is merged. The diff then has older changes in it. `origin/main` would be right.
+
 ## Working on this machine
 
 - The first run of `test_terraform.py` downloads about 250 MB and keeps it in
-  `~/.cache`. Its tests take about four minutes.
+  `~/.cache`. Its tests take about 12 minutes, mostly
+  because the provider waits for more than a minute after each change of a database.
 - The tests in `test_installation.py`, `test_function*.py`, `test_database*.py` and
   `test_console*.py` need Podman, and the
   internet at least once. Those of the console run Chromium in a container of about 1 GB, which the

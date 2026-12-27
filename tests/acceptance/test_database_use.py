@@ -302,6 +302,26 @@ def test_nearly_full_disk_stops_databases(
         assert database.query("SELECT value FROM kept") == [(1,)]
 
 
+def test_more_storage_for_a_database_that_is_full(
+    installation: Installation, function_runtime: None
+) -> None:
+    with installation.run() as server:
+        database = server.create_database()
+        database.query("CREATE TABLE kept AS SELECT 1 AS value")
+        [data] = (installation.data_dir / "databases").glob("*/data")
+        # It takes no space on the disk, but counts as if it did.
+        podman("unshare", "truncate", "--size=20G", str(data / "large"))
+        database.wait_for("storage-full")
+        assert database.containers() == []
+
+        server.rds().modify_db_instance(
+            DBInstanceIdentifier=database.name, AllocatedStorage=30, ApplyImmediately=True
+        )
+
+        database.wait_for("available")
+        assert database.query("SELECT value FROM kept") == [(1,)]
+
+
 # Without Podman
 
 
