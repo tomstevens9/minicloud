@@ -188,6 +188,7 @@ def test_name_or_port_in_use(database: Database) -> None:
         ({"MasterUserPassword": "with \u00e9"}, "InvalidParameterValue"),
         ({"DBName": "with-hyphen"}, "InvalidParameterValue"),
         ({"DBName": "a" * 64}, "InvalidParameterValue"),
+        ({"DBName": "rdsadmin"}, "InvalidParameterValue"),
         ({"Port": 1149}, "InvalidParameterValue"),
         ({"Port": 65536}, "InvalidParameterValue"),
     ],

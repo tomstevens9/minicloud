@@ -10,6 +10,8 @@ connection ends without it, it is not.
 """
 
 import asyncio
+import json
+import logging
 import os
 import socket
 from asyncio.subprocess import Process
@@ -18,6 +20,8 @@ from contextlib import closing, suppress
 from pathlib import Path
 
 from minicloud.databases.container import Container, open_directory
+
+_log = logging.getLogger("minicloud.databases")
 
 _SOCKET = "backup-socket"
 _LENGTH = 4
@@ -62,24 +66,27 @@ class BackupServer:
                 return
             process = await container.back_up()
             try:
-                await _send(process, writer)
+                await send_copy(name, process, writer)
             finally:
                 if process.returncode is None:
                     process.kill()
 
 
-async def _send(process: Process, writer: asyncio.StreamWriter) -> None:
+async def send_copy(name: str, process: Process, writer: asyncio.StreamWriter) -> None:
+    """Pass on what a process writes, and then whether it succeeded."""
     if process.stdout is None or process.stderr is None:
         raise RuntimeError("the process was started without pipes")
-    # What it says about a failure is already in the log of the instance.
     errors = asyncio.create_task(process.stderr.read())
     while data := await process.stdout.read(_CHUNK):
         writer.write(len(data).to_bytes(_LENGTH, "big") + data)
         await writer.drain()
-    await errors
+    problem = (await errors).decode(errors="replace")
     if await process.wait() == 0:
         writer.write(bytes(_LENGTH))
         await writer.drain()
+    else:
+        entry = {"database": name, "problem": "it could not be backed up", "exception": problem}
+        _log.warning(json.dumps(entry))
 
 
 def ask_for_copy(directory: Path, name: str, write: Callable[[bytes], object]) -> bool:

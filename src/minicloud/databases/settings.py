@@ -15,7 +15,13 @@ ADMIN = "rdsadmin"
 """PostgreSQL's superuser, which only this server uses. RDS has one with the same name."""
 
 DEFAULT_DATABASE = "postgres"
-"""Every instance has it."""
+"""Every instance has it at first. The master user owns it, and can drop it."""
+
+ADMIN_DATABASE = "rdsadmin"
+"""Where the admin connects to. RDS has it too.
+
+Whoever owns a database can change its settings so that names in it mean something else. In one
+of its own, the master user could choose what the admin runs."""
 
 FIRST_PORT = 5432
 _MIN_PORT = 1150
@@ -90,7 +96,7 @@ def check_database(name: str) -> None:
             f"DBName must have 1 to {_MAX_NAME} letters, digits and underscores, and start with a "
             "letter."
         )
-    if name.lower() in _KEYWORDS | {"template0", "template1"}:
+    if name.lower() in _KEYWORDS | {ADMIN_DATABASE, "template0", "template1"}:
         raise InvalidSetting(f"DBName {name} is a reserved word.")
 
 

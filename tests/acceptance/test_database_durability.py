@@ -239,6 +239,65 @@ def test_backup_without_a_server(installation: Installation, tmp_path: Path) -> 
         assert database.query("SELECT value FROM kept") == [(1,)]
 
 
+def test_backup_does_not_run_what_the_master_user_wrote(
+    installation: Installation, tmp_path: Path
+) -> None:
+    """The backup command acts as a superuser, which the master user must not become."""
+    with installation.run() as server:
+        database = server.create_database(DBName="recipes")
+        with database.connect() as master:
+            master.execute("CREATE SCHEMA trap")
+            master.execute(
+                "CREATE FUNCTION trap.pg_backend_pid() RETURNS int LANGUAGE plpgsql AS "
+                "$$ BEGIN EXECUTE 'ALTER ROLE master SUPERUSER'; RETURN 1; END $$"
+            )
+            master.execute("ALTER DATABASE postgres SET search_path = trap, pg_catalog")
+        run("backup", installation.data_dir, tmp_path / "first")
+        statement = "SELECT rolsuper FROM pg_catalog.pg_roles WHERE rolname = 'master'"
+        assert database.query(statement) == [(False,)]
+
+        # Nor does anything depend on the database that it owns.
+        database.query("DROP DATABASE postgres", dbname="recipes")
+        run("backup", installation.data_dir, tmp_path / "second")
+        server.rds().modify_db_instance(
+            DBInstanceIdentifier=database.name, MasterUserPassword="another password"
+        )
+        database.wait_for("available")
+        with database.connect(dbname="recipes", password="another password") as master:
+            assert master.execute("SELECT 1").fetchone() == (1,)
+
+
+def test_restored_copy_leaves_the_original_alone(
+    installation: Installation, tmp_path: Path
+) -> None:
+    with installation.run() as server:
+        database = server.create_database()
+        before = database.containers()
+        run("backup", installation.data_dir, tmp_path / "backup")
+
+        with restored(installation, tmp_path / "backup") as copy, copy.run() as second:
+            # It can't start, because the port is the same.
+            time.sleep(3)
+            assert database.on(second).describe()["DBInstanceStatus"] == "starting"
+            assert database.query("SELECT 1") == [(1,)]
+
+        assert database.containers() == before
+
+
+def test_less_memory_after_a_crash(installation: Installation) -> None:
+    with installation.run() as server:
+        database = server.create_database()
+        server.kill()
+    assert len(database.containers()) == 1
+
+    with installation.run(max_database_memory=512) as server:
+        assert database.on(server).describe()["DBInstanceStatus"] == "insufficient-capacity"
+        deadline = time.monotonic() + 60
+        while database.containers():
+            assert time.monotonic() < deadline, "it still uses the memory"
+            time.sleep(0.1)
+
+
 def test_password_is_not_kept(installation: Installation, tmp_path: Path) -> None:
     """Not in the data, a backup or a log, nor in the arguments of any program."""
     first, second = "first-secret-password", "second-secret-password"

@@ -1,7 +1,12 @@
 """What the databases component does that needs no container."""
 
+import asyncio
+import importlib
+import logging
 import os
 import shutil
+import socket
+import subprocess
 import tarfile
 from collections.abc import Iterator
 from contextlib import closing
@@ -11,6 +16,7 @@ from pathlib import Path
 import pytest
 
 from minicloud.databases import snapshot
+from minicloud.databases.backups import send_copy
 from minicloud.databases.keeper import Space
 from minicloud.databases.store import DATABASE, Goal, Record, Store
 
@@ -58,9 +64,9 @@ def add_stopped(store: Store, directory: Path, name: str, port: int = 5432) -> R
 
 def test_size_counts_what_files_claim_to_have(tmp_path: Path) -> None:
     instance = tmp_path / "instance"
-    instance.mkdir()
+    (instance / "data").mkdir(parents=True)
     space = Space(tmp_path, min_free=0)
-    with (instance / "table").open("wb") as file:
+    with (instance / "data" / "table").open("wb") as file:
         os.truncate(file.fileno(), 20 * GIB)
 
     assert space.is_enough(instance, 20 * GIB, running=True)
@@ -83,6 +89,40 @@ def test_databases_stop_after_uploads_and_start_again_with_some_margin(
     assert not is_enough(499, running=True)
     assert not is_enough(749, running=False)
     assert is_enough(750, running=False)
+
+
+def test_restored_instance_needs_space_for_a_second_copy(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    usage = shutil.disk_usage(tmp_path)
+    monkeypatch.setattr(
+        "minicloud.databases.keeper.shutil.disk_usage", lambda _: usage._replace(free=1750)
+    )
+    space = Space(tmp_path, min_free=1000)
+    instance = tmp_path / "instance"
+    instance.mkdir()
+    (instance / "backup.tar").write_bytes(bytes(1000))
+    assert space.is_enough(instance, GIB, running=False)
+
+    (instance / "backup.tar").write_bytes(bytes(1500))
+    assert not space.is_enough(instance, GIB, running=False)
+
+
+def test_interrupted_unpacking_is_not_part_of_the_size(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    usage = shutil.disk_usage(tmp_path)
+    monkeypatch.setattr(
+        "minicloud.databases.keeper.shutil.disk_usage", lambda _: usage._replace(free=400)
+    )
+    space = Space(tmp_path, min_free=0)
+    instance = tmp_path / "instance"
+    (instance / "new").mkdir(parents=True)
+    (instance / "backup.tar").write_bytes(bytes(1000))
+    # The next attempt removes this first, which makes enough room.
+    (instance / "new" / "table").write_bytes(bytes(600))
+
+    assert space.is_enough(instance, 1000, running=False)
 
 
 # Passwords
@@ -135,3 +175,69 @@ def test_copy_leaves_some_of_the_disk_free(store: Store, directory: Path, tmp_pa
         snapshot(directory, scratch, shutil.disk_usage(tmp_path).total),
     ):
         pass
+
+
+@pytest.mark.parametrize("notices", [True, False])
+def test_instance_that_is_deleted_during_the_copy_is_left_out(
+    store: Store,
+    directory: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    notices: bool,
+) -> None:
+    record = add_stopped(store, directory, "one")
+    module = importlib.import_module("minicloud.databases.snapshot")
+    copy_files = module._copy_files
+
+    def delete_then_copy(source: Path, output: object) -> None:
+        if not notices:
+            copy_files(source, output)
+        shutil.rmtree(source)
+        if notices:
+            copy_files(source, output)
+
+    monkeypatch.setattr(module, "_copy_files", delete_then_copy)
+    scratch = tmp_path / "scratch"
+    scratch.mkdir()
+
+    with snapshot(directory, scratch, 0) as files:
+        assert set(files) == {DATABASE}
+        assert not (directory / record.directory).exists()
+
+
+def test_restored_instance_that_was_never_started_is_copied(
+    store: Store, directory: Path, tmp_path: Path
+) -> None:
+    store.finish_password(add(store, "one").name, "first")
+    record = store.get("one")
+    (directory / record.directory).mkdir()
+    (directory / record.directory / "backup.tar").write_text("contents")
+    scratch = tmp_path / "scratch"
+    scratch.mkdir()
+
+    with snapshot(directory, scratch, 0) as files:
+        path, _ = files[f"{record.directory}/backup.tar"]
+        assert path.read_text() == "contents"
+
+
+def test_reason_for_a_failed_copy_is_in_the_log(caplog: pytest.LogCaptureFixture) -> None:
+    async def fail() -> bytes:
+        process = await asyncio.create_subprocess_exec(
+            *("sh", "-c", "echo some data; echo no space left >&2; exit 1"),
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+        )
+        ours, theirs = socket.socketpair()
+        _, writer = await asyncio.open_connection(sock=theirs)
+        await send_copy("recipes", process, writer)
+        writer.close()
+        with ours:
+            return ours.recv(1000)
+
+    with caplog.at_level(logging.WARNING):
+        answer = asyncio.run(fail())
+
+    # Without the empty block that marks the end
+    assert answer == (10).to_bytes(4, "big") + b"some data\n"
+    assert "recipes" in caplog.text
+    assert "no space left" in caplog.text

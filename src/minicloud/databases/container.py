@@ -4,6 +4,7 @@ An instance has a directory with these files:
 
     lock        Held by whoever uses the rest: a container, or a backup of a stopped instance
     data/       PostgreSQL's own files
+    new/        What becomes `data` once it is complete
     backup.tar  What `data` has to be made from, after a backup has been restored
 
 PostgreSQL runs as a user of the container's own, so someone who takes it over can't act as this
@@ -17,11 +18,12 @@ from contextlib import suppress
 from pathlib import Path
 
 from minicloud.databases.image import IMAGE
-from minicloud.databases.settings import ADMIN, CLASSES, DEFAULT_DATABASE
+from minicloud.databases.settings import ADMIN, ADMIN_DATABASE, CLASSES
 from minicloud.podman import PodmanUnavailable, mount, podman, remove, start
 
 LOCK = "lock"
 DATA = "data"
+UNFINISHED = "new"
 BACKUP = "backup.tar"
 SOCKET = ".s.PGSQL.5432"
 
@@ -46,18 +48,19 @@ cd {_FILES}
 
 # RDS uses this locale too. The group is allowed to read the files.
 _INITIALISE = f"""{_LOCK}
-rm -rf {DATA} new
-initdb --username={ADMIN} --allow-group-access --encoding=UTF8 --locale=en_US.UTF-8 --pgdata=new \\
-    > /dev/null
-mv new {DATA}
+rm -rf {DATA} {UNFINISHED}
+initdb --username={ADMIN} --allow-group-access --encoding=UTF8 --locale=en_US.UTF-8 \\
+    --pgdata={UNFINISHED} > /dev/null
+mv {UNFINISHED} {DATA}
 sync
 """
 
 _UNPACK = f"""{_LOCK}
-rm -rf {DATA} new
-mkdir --mode=750 new
-tar --extract --preserve-permissions --file={BACKUP} --directory=new
-mv new {DATA}
+rm -rf {DATA} {UNFINISHED}
+trap 'rm -rf {UNFINISHED}' EXIT
+mkdir --mode=750 {UNFINISHED}
+tar --extract --preserve-permissions --file={BACKUP} --directory={UNFINISHED}
+mv {UNFINISHED} {DATA}
 sync
 """
 
@@ -81,7 +84,7 @@ exec postgres -D {DATA} "$@"
 # which has to be in it. It is a temporary one, which goes away with the session of psql.
 _BACK_UP = f"""
 exec psql --username={ADMIN} --host={_SOCKETS} --no-psqlrc --quiet --output=/dev/null \\
-    --set=ON_ERROR_STOP=1 {DEFAULT_DATABASE} <<'END'
+    --set=ON_ERROR_STOP=1 {ADMIN_DATABASE} <<'END'
 SELECT pg_create_physical_replication_slot('minicloud_' || pg_backend_pid(), true, true);
 \\! pg_basebackup --username={ADMIN} --host={_SOCKETS} --pgdata=- --format=tar --wal-method=fetch \
 --checkpoint=fast --no-manifest
@@ -104,8 +107,9 @@ class Container:
         """
         self.directory = directory
         self._sockets = sockets
-        # Always the same, so that Podman itself refuses to start a second one.
-        self._name = f"minicloud-database-{directory.name}"
+        # Always the same, so that Podman itself refuses to start a second one. A copy of the data
+        # that another server uses has the same directories, so the name says whose it is too.
+        self._name = f"minicloud-database-{server[:12]}-{directory.name}"
         self._labels = [f"--label=minicloud.database={name}", f"--label=minicloud.server={server}"]
 
     def prepare(self) -> None:
@@ -188,13 +192,13 @@ class Container:
         """Stop it if it is running."""
         await remove([self._name], within=_STOP_SECONDS if cleanly else 0)
 
-    async def execute(self, statements: str) -> None:
+    async def execute(self, statements: str, database: str = ADMIN_DATABASE) -> None:
         """Run SQL as the admin. The statements are its input, so nobody else can see them."""
         psql = ["psql", f"--username={ADMIN}", f"--host={_SOCKETS}", "--no-psqlrc", "--quiet"]
         try:
             await podman(
                 *("exec", "--interactive", self._name),
-                *(*psql, "--set=ON_ERROR_STOP=1", DEFAULT_DATABASE),
+                *(*psql, "--set=ON_ERROR_STOP=1", database),
                 data=statements.encode(),
             )
         except PodmanUnavailable as error:
@@ -266,6 +270,9 @@ def open_directory(path: Path) -> int:
 async def remove_files(directory: Path) -> None:
     """Remove an instance's files, which only a container's users may do."""
     if directory.exists():
+        # First, because this tells a backup that is copying them that they are not complete.
+        for name in (BACKUP, LOCK):
+            (directory / name).unlink(missing_ok=True)
         await podman("unshare", "rm", "-rf", str(directory.absolute()))
     with suppress(FileNotFoundError):
         directory.rmdir()

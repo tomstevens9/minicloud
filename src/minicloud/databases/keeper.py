@@ -17,6 +17,8 @@ from starlette.concurrency import run_in_threadpool
 
 from minicloud.databases.container import (
     BACKUP,
+    DATA,
+    UNFINISHED,
     Container,
     ContainerEnded,
     Running,
@@ -25,7 +27,7 @@ from minicloud.databases.container import (
 from minicloud.databases.image import postgres_version
 from minicloud.databases.models import Status
 from minicloud.databases.relay import Relay, listen
-from minicloud.databases.settings import DEFAULT_DATABASE
+from minicloud.databases.settings import ADMIN_DATABASE, DEFAULT_DATABASE
 from minicloud.databases.store import Goal, Record, Store
 from minicloud.podman import PodmanUnavailable
 
@@ -53,7 +55,16 @@ class Space:
     def is_enough(self, instance: Path, allocated: int, *, running: bool) -> bool:
         """Whether an instance may use the disk, which has `allocated` bytes for it."""
         needed = self._stop_below if running else self._start_above
-        return shutil.disk_usage(self._directory).free >= needed and _size(instance) <= allocated
+        size = _size(instance / DATA)
+        free = shutil.disk_usage(self._directory).free
+        backup = instance / BACKUP
+        if backup.exists():
+            # It is unpacked before the instance starts. What an earlier attempt has left is removed
+            # before that.
+            free += size + _size(instance / UNFINISHED)
+            size = backup.stat().st_size
+            needed += size
+        return free >= needed and size <= allocated
 
 
 class Keeper:
@@ -138,6 +149,8 @@ class Keeper:
                     self._rest(Status.STOPPED)
                     await self._wake.wait()
                 elif self.status is Status.INSUFFICIENT_CAPACITY or failures >= _MAX_FAILURES:
+                    # A server that was killed may have left it running.
+                    await self.container.remove()
                     if failures:
                         self._rest(Status.FAILED)
                     await self._wake.wait()
@@ -239,6 +252,9 @@ class Keeper:
             if self._must_stop(record, started):
                 return
             if record.verifier:
+                if not record.ready:
+                    # Nobody else has been able to connect yet, so this database is still harmless.
+                    await self.container.execute(_CREATE_ADMIN_DATABASE, DEFAULT_DATABASE)
                 await self.container.execute(_set_up(record))
                 await run_in_threadpool(self._store.finish_password, self.name, record.verifier)
             self._serving = True
@@ -285,6 +301,12 @@ def _first_status(record: Record) -> Status:
             return Status.STOPPED
         case Goal.RUNNING:
             return Status.STARTING if record.ready else Status.CREATING
+
+
+_CREATE_ADMIN_DATABASE = f"""
+CREATE DATABASE {ADMIN_DATABASE};
+REVOKE ALL ON DATABASE {ADMIN_DATABASE} FROM PUBLIC;
+"""
 
 
 def _set_up(record: Record) -> str:

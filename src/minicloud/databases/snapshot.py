@@ -53,8 +53,10 @@ def _copy_instance(directory: Path, record: Record, target: Path, min_free: int)
     deadline = time.monotonic() + _PATIENCE
     while time.monotonic() < deadline:
         try:
-            # There is none yet if it has been restored and no server has been started since.
-            lock = (source / LOCK).open("ab")
+            if (source / BACKUP).exists():
+                # No server has been started since it was restored, so there may be no lock yet.
+                (source / LOCK).touch()
+            lock = (source / LOCK).open("rb")
         except FileNotFoundError:
             return False
         with lock, target.open("wb") as file:
@@ -66,11 +68,17 @@ def _copy_instance(directory: Path, record: Record, target: Path, min_free: int)
                 if _ask_server(directory, record, output):
                     return True
             else:
-                _copy_files(source, output)
-                return True
+                try:
+                    _copy_files(source, output)
+                except FileNotFoundError:
+                    if (source / LOCK).exists():
+                        raise
+                # It is the first thing to go when an instance is deleted.
+                return (source / LOCK).exists()
         time.sleep(0.5)
     raise TimeoutError(
-        f"the database {record.name} is neither stopped nor available, so it can't be copied"
+        f"the database {record.name} can't be copied. Either it was neither stopped nor available "
+        "the whole time, or the server's log says what went wrong"
     )
 
 
