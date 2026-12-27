@@ -35,7 +35,9 @@ from minicloud.services import (
     Services,
     ServicesError,
     Status,
+    Task,
     TaskNotFound,
+    TaskStatus,
     Volume,
 )
 
@@ -527,13 +529,15 @@ def _missing(call: _Call, kind: str, names: Sequence[str]) -> list[dict[str, str
 
 
 def _describe_cluster(call: _Call, cluster: Cluster) -> dict[str, object]:
+    active = cluster.status is Status.ACTIVE
+    counts = _count(call.component.list_tasks(cluster.name) if active else [])
     return {
         "clusterArn": call.component.arn("cluster", cluster.name),
         "clusterName": cluster.name,
         "status": cluster.status,
         "registeredContainerInstancesCount": 0,
-        "runningTasksCount": 0,
-        "pendingTasksCount": 0,
+        "runningTasksCount": counts["running"],
+        "pendingTasksCount": counts["pending"],
         "activeServicesCount": cluster.services,
         "statistics": [],
         "tags": [],
@@ -611,7 +615,12 @@ def _describe_volume(volume: Volume) -> dict[str, object]:
 
 def _describe_service(call: _Call, service: Service) -> dict[str, object]:
     definition = _definition_arn(call, service.family, service.revision)
-    counts = {"desiredCount": service.desired_count, "runningCount": 0, "pendingCount": 0}
+    tasks = _count(call.component.list_tasks(service.cluster, service.name))
+    counts = {
+        "desiredCount": service.desired_count,
+        "runningCount": tasks["running"],
+        "pendingCount": tasks["pending"],
+    }
     return {
         "serviceArn": call.component.arn("service", f"{service.cluster}/{service.name}"),
         "serviceName": service.name,
@@ -632,7 +641,10 @@ def _describe_service(call: _Call, service: Service) -> dict[str, object]:
                 "launchType": "EC2",
             }
         ],
-        "events": [],
+        "events": [
+            {"id": event.id, "createdAt": event.created_at.timestamp(), "message": event.message}
+            for event in call.component.events(service)
+        ],
         "createdAt": service.created_at.timestamp(),
         "loadBalancers": [],
         "serviceRegistries": [],
@@ -654,12 +666,99 @@ def _definition_arn(call: _Call, family: str, revision: int) -> str:
 
 def _list_tasks(call: _Call) -> object:
     call.authorise("*")
-    cluster = _cluster(call)
-    # Also raises an error if there is no such cluster.
-    call.component.list_services(cluster, limit=1)
+    status = text(call.given, "desiredStatus", TaskStatus.RUNNING)
+    if status not in (TaskStatus.RUNNING, TaskStatus.STOPPED):
+        raise not_implemented("desiredStatus")
+    service = None
     if "serviceName" in call.given:
-        call.component.get_service(*_service(call, text(call.given, "serviceName")))
-    return {"taskArns": []}
+        _, service = _service(call, text(call.given, "serviceName"))
+    after, limit = _after(call), _limit(call, _MAX_PAGE)
+    found = [
+        task.id
+        for task in call.component.list_tasks(_cluster(call), service)
+        if task.id > after and task.should_run == (status == TaskStatus.RUNNING)
+    ]
+    ids = found[:limit]
+    names = [f"{_cluster(call)}/{id}" for id in ids]
+    return _page(call, "taskArns", "task", names, len(found) > limit, ids[-1:])
+
+
+def _describe_tasks(call: _Call) -> object:
+    _check_include(call, {"TAGS"})
+    cluster = _cluster(call)
+    ids = [_task(call, reference) for reference in _names(call, "tasks", True)]
+    for id in ids:
+        call.authorise(call.component.arn("task", f"{cluster}/{id}"))
+    found = {task.id: task for task in call.component.list_tasks(cluster) if task.id in ids}
+    missing = [f"{cluster}/{id}" for id in ids if id not in found]
+    return {
+        "tasks": [_describe_task(call, task) for task in found.values()],
+        "failures": _missing(call, "task", missing),
+    }
+
+
+def _stop_task(call: _Call) -> object:
+    cluster, id = _cluster(call), _task(call, text(call.given, "task"))
+    call.authorise(call.component.arn("task", f"{cluster}/{id}"))
+    reason = text(call.given, "reason", "Task stopped by user")
+    return {"task": _describe_task(call, call.component.stop_task(cluster, id, reason))}
+
+
+def _task(call: _Call, reference: str) -> str:
+    """The ID of a task, from its ID or ARN."""
+    name = _short_name(call, "task", reference)
+    cluster, slash, id = name.rpartition("/")
+    if slash and cluster != _cluster(call):
+        raise ECSError("InvalidParameterException", "The task is in another cluster.")
+    return id
+
+
+def _describe_task(call: _Call, task: Task) -> dict[str, object]:
+    arn = call.component.arn("task", f"{task.cluster}/{task.id}")
+    containers = []
+    for container in task.containers:
+        optional = {
+            "imageDigest": container.digest,
+            "exitCode": container.exit_code,
+            "reason": container.reason,
+        }
+        containers.append(
+            {
+                "name": container.name,
+                "image": container.image,
+                "taskArn": arn,
+                "lastStatus": container.status,
+                **{name: value for name, value in optional.items() if value is not None},
+            }
+        )
+    times = {
+        "startedAt": task.started_at,
+        "stoppingAt": task.stopping_at,
+        "stoppedAt": task.stopped_at,
+    }
+    reasons = {"stopCode": task.stop_code, "stoppedReason": task.stopped_reason}
+    return {
+        "taskArn": arn,
+        "clusterArn": call.component.arn("cluster", task.cluster),
+        "taskDefinitionArn": _definition_arn(call, task.family, task.revision),
+        "group": f"service:{task.service}",
+        "startedBy": task.deployment,
+        "launchType": "EC2",
+        "desiredStatus": TaskStatus.RUNNING if task.should_run else TaskStatus.STOPPED,
+        "lastStatus": task.status,
+        "containers": containers,
+        "createdAt": task.created_at.timestamp(),
+        **{name: time.timestamp() for name, time in times.items() if time},
+        **{name: reason for name, reason in reasons.items() if reason},
+        "attachments": [],
+        "tags": [],
+    }
+
+
+def _count(tasks: Sequence[Task]) -> dict[str, int]:
+    statuses = [task.status for task in tasks if task.status is not TaskStatus.STOPPED]
+    running = sum(status is not TaskStatus.PENDING for status in statuses)
+    return {"running": running, "pending": len(statuses) - running}
 
 
 def describe_error(error: Exception) -> RequestError:
@@ -713,6 +812,7 @@ SERVICE = TargetService(
         "DescribeTaskDefinition": _operation(
             _describe_task_definition, "include", "taskDefinition"
         ),
+        "DescribeTasks": _operation(_describe_tasks, "cluster", "include", "tasks"),
         "ListClusters": _operation(_list_clusters, *_PAGES),
         "ListServices": _operation(
             _list_services, "cluster", "launchType", "schedulingStrategy", *_PAGES
@@ -720,7 +820,7 @@ SERVICE = TargetService(
         "ListTaskDefinitions": _operation(
             _list_definitions, "familyPrefix", "sort", "status", *_PAGES
         ),
-        "ListTasks": _operation(_list_tasks, "cluster", "serviceName", *_PAGES),
+        "ListTasks": _operation(_list_tasks, "cluster", "desiredStatus", "serviceName", *_PAGES),
         "RegisterTaskDefinition": _operation(
             _register,
             "containerDefinitions",
@@ -733,6 +833,7 @@ SERVICE = TargetService(
             "tags",
             "volumes",
         ),
+        "StopTask": _operation(_stop_task, "cluster", "reason", "task"),
         "UpdateService": _operation(
             _update_service, "forceNewDeployment", "service", *_SERVICE_SETTINGS
         ),

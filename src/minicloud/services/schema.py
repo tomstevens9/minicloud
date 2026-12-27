@@ -28,6 +28,8 @@ STEPS = [
         status TEXT NOT NULL,
         deployment TEXT NOT NULL,
         client_token TEXT,
+        -- JSON, with the ID and digest for each container, once this deployment has found them.
+        images TEXT,
         created_at INTEGER NOT NULL,
         deployed_at INTEGER NOT NULL,
         PRIMARY KEY (cluster, name),

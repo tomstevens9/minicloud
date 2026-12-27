@@ -20,6 +20,8 @@ _VOLUME = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,254}")
 _LEAST_MEMORY = 6
 _LONGEST_STOP = 120
 MOST_CONTAINERS = 10
+# As in AWS. It also keeps the arguments of a container shorter than Linux allows.
+MOST_BYTES = 64 * 1024
 
 
 def check_name(name: str, what: str) -> None:
@@ -36,6 +38,8 @@ def check(settings: DefinitionSettings) -> None:
     _refuse_repeated([volume.name for volume in settings.volumes], "volume")
     if not any(container.essential for container in containers):
         raise InvalidDefinition("At least one container must be essential.")
+    if len(to_json(settings).encode()) > MOST_BYTES:
+        raise InvalidDefinition(f"A task definition may have {MOST_BYTES} bytes.")
     for volume in settings.volumes:
         if not _VOLUME.fullmatch(volume.name):
             raise InvalidDefinition(

@@ -1,9 +1,10 @@
 """Clusters, task definitions and services in SQLite. It says what should run, not what does."""
 
+import json
 import sqlite3
 import time
 import uuid
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -174,7 +175,8 @@ class Store:
             family, revision = _choose_definition(rows, definition)
             now = _now()
             rows.execute(
-                "INSERT OR REPLACE INTO services VALUES (?, ?, ?, ?, ?, 'ACTIVE', ?, ?, ?, ?)",
+                "INSERT OR REPLACE INTO services "
+                "VALUES (?, ?, ?, ?, ?, 'ACTIVE', ?, ?, NULL, ?, ?)",
                 (
                     *(cluster, name, family, revision, desired_count),
                     *(_new_deployment(), token, now, now),
@@ -199,7 +201,8 @@ class Store:
                 chosen = _choose_definition(rows, definition)
             if deploy or chosen != (service.family, service.revision):
                 rows.execute(
-                    "UPDATE services SET family = ?, revision = ?, deployment = ?, deployed_at = ? "
+                    "UPDATE services SET family = ?, revision = ?, deployment = ?, "
+                    "deployed_at = ?, images = NULL "
                     "WHERE cluster = ? AND name = ?",
                     (*chosen, _new_deployment(), _now(), cluster, name),
                 )
@@ -226,6 +229,23 @@ class Store:
         """Say that nothing of it is running any more."""
         with self._database.transaction() as rows:
             _set_status(rows, service, Status.INACTIVE)
+
+    def get_images(self, service: Service) -> dict[str, tuple[str, str]]:
+        """The ID and digest that the current deployment has used for each container."""
+        with self._database.transaction() as rows:
+            found = rows.execute(
+                "SELECT images FROM services WHERE cluster = ? AND name = ? AND deployment = ?",
+                (service.cluster, service.name, service.deployment),
+            ).fetchone()
+        images = json.loads(found[0]) if found and found[0] else {}
+        return {name: (id, digest) for name, (id, digest) in images.items()}
+
+    def keep_images(self, service: Service, images: Mapping[str, tuple[str, str]]) -> None:
+        with self._database.transaction() as rows:
+            rows.execute(
+                "UPDATE services SET images = ? WHERE cluster = ? AND name = ? AND deployment = ?",
+                (json.dumps(images), service.cluster, service.name, service.deployment),
+            )
 
     def get_service(self, cluster: str, name: str) -> Service:
         """It may have been deleted."""

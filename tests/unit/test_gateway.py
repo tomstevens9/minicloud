@@ -23,7 +23,7 @@ from minicloud.gateway.xml import parse
 from minicloud.identity import AccessKey, Identity
 from minicloud.parameters import Parameters
 from minicloud.registry import Registry
-from minicloud.services import Services
+from minicloud.services import Outside, Services
 from minicloud.storage import ObjectInfo, ObjectProperties, Storage
 
 ADMIN = AccessKey("admin", "secret")
@@ -50,6 +50,20 @@ def identity(tmp_path: Path) -> Iterator[Identity]:
     identity.close()
 
 
+def _services(directory: Path, identity: Identity, parameters: Parameters) -> Services:
+    """They aren't started, so no container is."""
+    outside = Outside(
+        api_port=9000,
+        api_socket=directory / "api",
+        databases=directory / "sockets",
+        registry="127.0.0.1:9000",
+        registry_login=lambda: "",
+    )
+    return Services(
+        directory / "services", directory / "run", REGION, identity, parameters, outside, 1024
+    )
+
+
 @contextmanager
 def make_gateway(identity: Identity, storage: Storage) -> Iterator[Gateway]:
     """A gateway with no functions or databases."""
@@ -61,7 +75,7 @@ def make_gateway(identity: Identity, storage: Storage) -> Iterator[Gateway]:
         events = Events(Path(directory, "events"), identity, storage, functions, REGION)
         parameters = Parameters(Path(directory, "parameters"), REGION)
         registry = Registry(Path(directory, "registry"), REGION, "127.0.0.1:9000")
-        services = Services(Path(directory, "services"), REGION)
+        services = _services(Path(directory), identity, parameters)
         try:
             yield Gateway(
                 identity,

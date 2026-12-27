@@ -3,6 +3,7 @@
 Knows nothing about HTTP.
 """
 
+from minicloud.services.containers import Outside
 from minicloud.services.errors import (
     ClusterNotEmpty,
     ClusterNotFound,
@@ -11,8 +12,10 @@ from minicloud.services.errors import (
     ServiceNotActive,
     ServiceNotFound,
     ServicesError,
+    ServicesUnavailable,
     TaskNotFound,
 )
+from minicloud.services.image import build_image
 from minicloud.services.models import (
     Cluster,
     ContainerSettings,
@@ -22,6 +25,8 @@ from minicloud.services.models import (
     Page,
     Service,
     Status,
+    Task,
+    TaskStatus,
     Volume,
 )
 from minicloud.services.service import Services
@@ -36,13 +41,18 @@ __all__ = [
     "InvalidDefinition",
     "InvalidSetting",
     "Mount",
+    "Outside",
     "Page",
     "Service",
     "ServiceNotActive",
     "ServiceNotFound",
     "Services",
     "ServicesError",
+    "ServicesUnavailable",
     "Status",
+    "Task",
     "TaskNotFound",
+    "TaskStatus",
     "Volume",
+    "build_image",
 ]

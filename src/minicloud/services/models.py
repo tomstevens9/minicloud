@@ -16,6 +16,8 @@ class Status(StrEnum):
 
 
 class TaskStatus(StrEnum):
+    """Of a task or one of its containers. The values are ECS's, which has more of them."""
+
     PENDING = "PENDING"
     RUNNING = "RUNNING"
     STOPPING = "STOPPING"
@@ -123,6 +125,40 @@ class Service:
     """The ID of the current one. A new one replaces the task, even if nothing else is different."""
     created_at: datetime
     deployed_at: datetime
+
+
+@dataclass(frozen=True)
+class ContainerState:
+    name: str
+    image: str
+    """As in the task definition."""
+    digest: str | None = None
+    status: TaskStatus = TaskStatus.PENDING
+    exit_code: int | None = None
+    reason: str | None = None
+
+
+@dataclass(frozen=True)
+class Task:
+    id: str
+    cluster: str
+    service: str
+    family: str
+    revision: int
+    deployment: str
+    containers: Sequence[ContainerState]
+    created_at: datetime
+    status: TaskStatus = TaskStatus.PENDING
+    started_at: datetime | None = None
+    stopping_at: datetime | None = None
+    """When it was decided that it stops."""
+    stopped_at: datetime | None = None
+    stop_code: StopCode | None = None
+    stopped_reason: str | None = None
+
+    @property
+    def should_run(self) -> bool:
+        return self.stopping_at is None
 
 
 @dataclass(frozen=True)

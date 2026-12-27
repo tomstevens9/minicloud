@@ -50,7 +50,8 @@ def create(server: Server, podman: Callable[..., str]) -> Iterator[Callable[...,
 
     yield create_one
     for service in created:
-        server.ecs().delete_service(cluster=CLUSTER, service=service.name, force=True)
+        if service.describe()["status"] == "ACTIVE":
+            server.ecs().delete_service(cluster=CLUSTER, service=service.name, force=True)
 
 
 def test_task_runs_as_described(create: Callable[..., Service], image: str) -> None:

@@ -118,9 +118,9 @@ def mount(source: Path, target: str, *, writable: bool = False) -> str:
 
     Podman reads the value as a line of CSV, so any path is safe in quotation marks.
     """
-    quoted = str(source.absolute()).replace('"', '""')
-    access = "" if writable else ",readonly"
-    return f'--mount=type=bind,"source={quoted}",target={target}{access}'
+    paths = [f"source={source.absolute()}", f"target={target}"]
+    quoted = ",".join('"' + path.replace('"', '""') + '"' for path in paths)
+    return f"--mount=type=bind,{quoted}" + ("" if writable else ",readonly")
 
 
 def _environment(own: Mapping[str, str]) -> dict[str, str]:

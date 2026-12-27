@@ -27,6 +27,8 @@ class Settings:
     """How many functions may run at once."""
     max_database_memory: int
     """In MiB, for all running databases together."""
+    max_service_memory: int
+    """In MiB, for the containers of all services together."""
     retry_delay: int
     """In seconds, after the first failed attempt to deliver an event."""
     unused_layer_delay: int
@@ -128,6 +130,12 @@ def load_settings(arguments: Sequence[str], environment: Mapping[str, str]) -> S
         help="how many MiB of memory all running databases may have together",
     )
     parser.add_argument(
+        "--max-service-memory",
+        type=int,
+        default=1024,
+        help="how many MiB of memory the containers of all services may have together",
+    )
+    parser.add_argument(
         "--retry-delay",
         type=int,
         default=60,
@@ -147,6 +155,8 @@ def load_settings(arguments: Sequence[str], environment: Mapping[str, str]) -> S
         raise SettingsError("--max-functions must be at least 1")
     if options.max_database_memory < 0:
         raise SettingsError("--max-database-memory can't be negative")
+    if options.max_service_memory < 0:
+        raise SettingsError("--max-service-memory can't be negative")
     if not 1 <= options.retry_delay <= _MAX_RETRY_DELAY:
         raise SettingsError(f"--retry-delay must be from 1 to {_MAX_RETRY_DELAY}")
     if not 1 <= options.unused_layer_delay <= _MAX_LAYER_DELAY:
@@ -167,6 +177,7 @@ def load_settings(arguments: Sequence[str], environment: Mapping[str, str]) -> S
         min_free=min_free,
         max_functions=options.max_functions,
         max_database_memory=options.max_database_memory,
+        max_service_memory=options.max_service_memory,
         retry_delay=options.retry_delay,
         unused_layer_delay=options.unused_layer_delay,
         region=region,

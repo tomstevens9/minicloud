@@ -31,3 +31,7 @@ class ServiceNotActive(ServicesError):
 
 class TaskNotFound(ServicesError):
     pass
+
+
+class ServicesUnavailable(ServicesError):
+    """This machine can't run containers. The message is for the person who looks after it."""

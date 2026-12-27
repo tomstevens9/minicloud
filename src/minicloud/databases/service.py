@@ -35,6 +35,9 @@ from minicloud.podman import PodmanUnavailable
 
 _log = logging.getLogger("minicloud.databases")
 
+# How often to look whether instances have started, in seconds.
+_LOOK_EVERY = 0.2
+
 
 class Databases:
     """Everything but `check()` must be used from the event loop."""
@@ -97,6 +100,13 @@ class Databases:
                     _log.warning(json.dumps(entry))
             keeper.start()
         await self._backups.start()
+
+    async def wait_until_started(self) -> None:
+        """Wait until no instance is starting any more, whether or not that worked."""
+        while any(
+            keeper.status in (Status.STARTING, Status.CREATING) for keeper in self._keepers.values()
+        ):
+            await asyncio.sleep(_LOOK_EVERY)
 
     async def stop(self) -> None:
         """Stop every instance. They start again with the server."""

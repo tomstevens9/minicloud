@@ -27,7 +27,16 @@ from types import FrameType
 import uvicorn
 from starlette.types import ASGIApp
 
-from minicloud import databases, events, functions, identity, parameters, registry, storage
+from minicloud import (
+    databases,
+    events,
+    functions,
+    identity,
+    parameters,
+    registry,
+    services,
+    storage,
+)
 from minicloud.backup import BackupError, Snapshot, back_up, is_unfinished, restore
 from minicloud.console import Console
 from minicloud.database import NewerDataDirectory
@@ -35,13 +44,13 @@ from minicloud.databases import Databases, DatabasesUnavailable
 from minicloud.doc_site import DocSite
 from minicloud.events import Events
 from minicloud.functions import API_PORT, Functions, FunctionsUnavailable
-from minicloud.gateway import Gateway
+from minicloud.gateway import Gateway, registry_login
 from minicloud.identity import AccessKey, Identity
 from minicloud.logs import configure_logging
 from minicloud.management import Management
 from minicloud.parameters import Parameters
 from minicloud.registry import Registry
-from minicloud.services import Services
+from minicloud.services import Outside, Services, ServicesUnavailable
 from minicloud.settings import (
     CopySettings,
     SettingsError,
@@ -130,10 +139,11 @@ def _build_runtime(arguments: Sequence[str]) -> None:
         for purpose, build in {
             "functions": functions.build_image,
             "databases": databases.build_image,
+            "services": services.build_image,
         }.items():
             built = asyncio.run(build(update=update))
             print(f"{'built the' if built else 'there already is an'} image for {purpose}")
-    except (FunctionsUnavailable, DatabasesUnavailable) as error:
+    except (FunctionsUnavailable, DatabasesUnavailable, ServicesUnavailable) as error:
         sys.exit(f"minicloud: {error}")
 
 
@@ -197,7 +207,6 @@ def _start(arguments: Sequence[str]) -> None:
                 settings.min_free,
                 settings.unused_layer_delay,
             )
-            running = Services(settings.data_dir / "services", settings.region)
             instances = Databases(
                 settings.data_dir / "databases",
                 runtime_dir / "databases",
@@ -205,6 +214,21 @@ def _start(arguments: Sequence[str]) -> None:
                 min_free=settings.min_free,
                 max_memory=settings.max_database_memory,
                 reserved_ports={settings.port, settings.management_port, API_PORT},
+            )
+            running = Services(
+                settings.data_dir / "services",
+                runtime_dir / "services",
+                settings.region,
+                users,
+                values,
+                Outside(
+                    api_port=settings.port,
+                    api_socket=runtime_dir / "api",
+                    databases=instances.sockets,
+                    registry=_registry_address(settings.host, settings.port),
+                    registry_login=lambda: registry_login(admin),
+                ),
+                settings.max_service_memory,
             )
             code = Functions(
                 settings.data_dir / "functions",
@@ -261,7 +285,12 @@ def _start(arguments: Sequence[str]) -> None:
         )
         asyncio.run(
             _serve(
-                code, queue, instances, (gateway, api_sockets), (management, [management_socket])
+                code,
+                queue,
+                instances,
+                running,
+                (gateway, api_sockets),
+                (management, [management_socket]),
             )
         )
     finally:
@@ -329,9 +358,10 @@ def _listen_for_functions(path: Path) -> socket.socket:
 class _ApiServer(uvicorn.Server):
     """Delivers events for as long as it can answer the functions that they start."""
 
-    def __init__(self, config: uvicorn.Config, events: Events) -> None:
+    def __init__(self, config: uvicorn.Config, events: Events, services: Services) -> None:
         super().__init__(config)
         self._events = events
+        self._services = services
 
     async def startup(self, sockets: list[socket.socket] | None = None) -> None:
         await super().startup(sockets)
@@ -340,6 +370,8 @@ class _ApiServer(uvicorn.Server):
     async def shutdown(self, sockets: list[socket.socket] | None = None) -> None:
         # First, because functions fail without the API, and that would count as an attempt.
         await self._events.stop()
+        # The same goes for what services do before they end.
+        await self._services.stop()
         await super().shutdown(sockets)
 
 
@@ -347,20 +379,24 @@ async def _serve(
     functions: Functions,
     events: Events,
     databases: Databases,
+    services: Services,
     gateway: tuple[ASGIApp, list[socket.socket]],
     management: tuple[ASGIApp, list[socket.socket]],
 ) -> None:
     await _remove_containers(functions)
     # They take a while, and nothing else has to wait for them.
     await databases.start()
+    await services.start(databases.wait_until_started)
     try:
         # Shorter in total than most supervisors wait before killing a process. When told to stop,
         # uvicorn stops the last one first, which then passes the signal on to the other.
         await asyncio.gather(
-            _ApiServer(_config(gateway[0], stop_within=5), events).serve(gateway[1]),
+            _ApiServer(_config(gateway[0], stop_within=5), events, services).serve(gateway[1]),
             uvicorn.Server(_config(management[0], stop_within=1)).serve(management[1]),
         )
     finally:
+        # Again, in case the API could not start.
+        await services.stop()
         # Afterwards, because functions that may still finish can be using them.
         await asyncio.gather(_remove_containers(functions), databases.stop())
 

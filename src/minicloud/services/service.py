@@ -1,29 +1,177 @@
 """The services component as the others see it."""
 
-from collections.abc import Sequence
+import asyncio
+import hashlib
+import json
+import logging
+from collections.abc import Awaitable, Callable, Mapping, Sequence
 from pathlib import Path
 
-from minicloud.identity import ACCOUNT
+from starlette.concurrency import run_in_threadpool
+
+from minicloud.identity import ACCOUNT, Identity
+from minicloud.identity import Service as Trusted
+from minicloud.parameters import Parameters
+from minicloud.podman import PodmanUnavailable
+from minicloud.services.containers import Containers, Images, Outside, name_prefix, remove_secrets
+from minicloud.services.errors import TaskNotFound
+from minicloud.services.keeper import Keeper, SecretUnavailable, Shared
 from minicloud.services.models import (
     Cluster,
     Definition,
     DefinitionSettings,
+    Event,
     Page,
     Service,
     Status,
+    Task,
 )
 from minicloud.services.store import Store
+from minicloud.services.volumes import Volumes
+
+_log = logging.getLogger("minicloud.services")
+
+# Longer than anything that a request waits for here takes.
+_PATIENCE = 10
 
 
 class Services:
-    """Safe to use from several threads. Every method may block on the disk."""
+    """Except for start() and stop(), every method may block, and is safe to use from any thread."""
 
-    def __init__(self, directory: Path, region: str) -> None:
+    def __init__(
+        self,
+        directory: Path,
+        runtime_directory: Path,
+        region: str,
+        identity: Identity,
+        parameters: Parameters,
+        outside: Outside,
+        max_memory: int,
+    ) -> None:
+        """`runtime_directory` is where only this server's user may look.
+
+        `max_memory` is for all tasks together, in MiB.
+        """
         self._store = Store(directory)
         self._region = region
+        self._identity = identity
+        self._parameters = parameters
+        self._outside = outside
+        self._max_memory = max_memory
+        self._reserved: dict[str, int] = {}
+        runtime_directory.mkdir(parents=True, exist_ok=True)
+        # Says which containers are this server's. Others may be running on the same machine.
+        self._id = hashlib.sha256(bytes(directory.resolve())).hexdigest()[:32]
+        self._volumes = Volumes(directory, name_prefix(self._id))
+        self._shared = Shared(
+            store=self._store,
+            images=Images(runtime_directory, outside),
+            volumes=self._volumes,
+            read_secrets=self._read_secrets,
+            reserve=self._reserve,
+        )
+        self._keepers: dict[str, Keeper] = {}
+        self._loop: asyncio.AbstractEventLoop | None = None
+        self._beginning: asyncio.Task[None] | None = None
+        self._open = False
 
     def close(self) -> None:
         self._store.close()
+
+    async def start(self, databases_started: Callable[[], Awaitable[None]]) -> None:
+        """Begin to start what should run, once the databases have started."""
+        self._loop = asyncio.get_running_loop()
+        self._beginning = asyncio.create_task(self._begin(databases_started))
+
+    async def _begin(self, databases_started: Callable[[], Awaitable[None]]) -> None:
+        await databases_started()
+        self._volumes.prepare()
+        services = await run_in_threadpool(self._store.all_services)
+        try:
+            if services:
+                await self._remove_leftovers()
+        except PodmanUnavailable as error:
+            # Those that keep a service say so too, and go on trying.
+            _log.warning(json.dumps({"problem": "can't clean up", "exception": str(error)}))
+        # From here on, new services get a keeper at once. Before, they are only in the store.
+        self._open = True
+        for service in await run_in_threadpool(self._store.all_services):
+            self._wake(service)
+
+    async def _remove_leftovers(self) -> None:
+        """Those of a server that was killed. Containers are left to the keepers."""
+        await remove_secrets(name_prefix(self._id))
+        await self._volumes.remove_scratch()
+
+    async def stop(self) -> None:
+        """Stop every task. They start again with the server."""
+        self._open = False
+        if self._beginning:
+            self._beginning.cancel()
+            await asyncio.gather(self._beginning, return_exceptions=True)
+        keepers = list(self._keepers.values())
+        for keeper in keepers:
+            keeper.close()
+        await asyncio.gather(*(keeper.wait_closed() for keeper in keepers))
+
+    def _wake(self, service: Service) -> None:
+        """Only on the event loop."""
+        key = f"{service.cluster}/{service.name}"
+        if keeper := self._keepers.get(key):
+            keeper.wake()
+        elif self._open:
+            self._keepers[key] = Keeper(
+                service,
+                Containers(self._id, key, self._outside),
+                self._shared,
+                lambda: self._keepers.pop(key, None),
+            )
+
+    def _tell_keeper(self, service: Service) -> Service:
+        if self._loop:
+            self._loop.call_soon_threadsafe(self._wake, service)
+        return service
+
+    def _reserve(self, key: str, memory: int) -> bool:
+        used = sum(self._reserved.values())
+        if memory and used + memory > self._max_memory:
+            return False
+        if memory:
+            self._reserved[key] = memory
+        elif self._reserved.pop(key, None):
+            for keeper in self._keepers.values():
+                keeper.wake()
+        return True
+
+    def _read_secrets(self, definition: Definition) -> Mapping[str, Mapping[str, str]]:
+        role = definition.settings.execution_role or ""
+        return {
+            container.name: {
+                variable: self._read_secret(role, source) for variable, source in container.secrets
+            }
+            for container in definition.settings.containers
+        }
+
+    def _read_secret(self, role: str, source: str) -> str:
+        """The value of a parameter, from its name or ARN."""
+        names = [source]
+        if source.startswith("arn:"):
+            prefix = self._parameters.arn("")
+            if not source.startswith(prefix):
+                raise SecretUnavailable(f"{source} is not a parameter of this server")
+            name = source.removeprefix(prefix)
+            # Only a path has a / in it, and that starts with another.
+            names = [f"/{name}"] if "/" in name else [name, f"/{name}"]
+        arn = self._parameters.arn(names[0])
+        if not self._identity.role_allows(role, Trusted.ECS_TASKS, "ssm:GetParameters", arn):
+            raise SecretUnavailable(
+                f"the role {role} does not exist, does not trust {Trusted.ECS_TASKS}, or may not "
+                f"perform ssm:GetParameters on {arn}"
+            )
+        found = self._parameters.find(names)
+        if not found:
+            raise SecretUnavailable(f"there is no parameter {source}")
+        return found[0].value
 
     def check(self) -> None:
         """Raise an exception unless this component can work. It can without running services."""
@@ -84,7 +232,9 @@ class Services:
         token: str | None = None,
     ) -> Service:
         """With the token of the request that created a service, return that one."""
-        return self._store.create_service(cluster, name, definition, desired_count, token)
+        return self._tell_keeper(
+            self._store.create_service(cluster, name, definition, desired_count, token)
+        )
 
     def update_service(
         self,
@@ -96,14 +246,25 @@ class Services:
         deploy: bool = False,
     ) -> Service:
         """With `deploy`, its task is replaced even if the definition is the same."""
-        return self._store.update_service(
-            cluster, name, definition=definition, desired_count=desired_count, deploy=deploy
+        return self._tell_keeper(
+            self._store.update_service(
+                cluster, name, definition=definition, desired_count=desired_count, deploy=deploy
+            )
         )
 
     def delete_service(self, cluster: str, name: str, *, force: bool = False) -> Service:
-        service = self._store.delete_service(cluster, name, force=force)
-        self._store.finish_deletion(service)
-        return service
+        """It is draining until its task has stopped, and can still be described afterwards."""
+        self._tell_keeper(self._store.delete_service(cluster, name, force=force))
+        if self._loop:
+            key = f"{cluster}/{name}"
+            asyncio.run_coroutine_threadsafe(self._wait_if_idle(key), self._loop).result()
+        return self._store.get_service(cluster, name)
+
+    async def _wait_if_idle(self, key: str) -> None:
+        """Wait for the end of a service without a task, which only takes a moment."""
+        keeper = self._keepers.get(key)
+        if keeper and keeper.current is None:
+            await asyncio.wait([asyncio.ensure_future(keeper.wait_closed())], timeout=_PATIENCE)
 
     def get_service(self, cluster: str, name: str) -> Service:
         """It may have been deleted."""
@@ -111,3 +272,45 @@ class Services:
 
     def list_services(self, cluster: str, *, after: str = "", limit: int) -> Page[Service]:
         return self._store.list_services(cluster, after=after, limit=limit)
+
+    # Tasks
+
+    def events(self, service: Service) -> Sequence[Event]:
+        """The newest comes first. They are forgotten when the server stops."""
+        keeper = self._keepers.get(f"{service.cluster}/{service.name}")
+        return keeper.events if keeper else ()
+
+    def list_tasks(self, cluster: str, service: str | None = None) -> Sequence[Task]:
+        """Those that there are, and the last ones that have stopped."""
+        self._store.list_services(cluster, limit=1)
+        if service is not None:
+            self._store.get_service(cluster, service)
+        found: list[Task] = []
+        for keeper in list(self._keepers.values()):
+            # In this order, so that one that stops in the meantime isn't missed.
+            current = keeper.current
+            tasks = {task.id: task for task in (current, *keeper.stopped) if task}
+            found += [
+                task
+                for task in tasks.values()
+                if task.cluster == cluster and service in (None, task.service)
+            ]
+        return sorted(found, key=lambda task: task.id)
+
+    def stop_task(self, cluster: str, id: str, reason: str) -> Task:
+        """Its service then starts another."""
+        self._find_task(cluster, id)
+
+        async def stop() -> None:
+            for keeper in self._keepers.values():
+                keeper.stop_task(id, reason)
+
+        if self._loop:
+            asyncio.run_coroutine_threadsafe(stop(), self._loop).result(_PATIENCE)
+        return self._find_task(cluster, id)
+
+    def _find_task(self, cluster: str, id: str) -> Task:
+        for task in self.list_tasks(cluster):
+            if task.id == id:
+                return task
+        raise TaskNotFound("The referenced task was not found.")

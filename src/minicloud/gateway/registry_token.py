@@ -9,7 +9,7 @@ it came from here. So nothing has to be stored, and it stops working when the ac
 import base64
 import binascii
 import hmac
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
 
 from minicloud.identity import AccessKey, Identity
 
@@ -25,6 +25,12 @@ def issue(key: AccessKey, now: datetime) -> tuple[str, datetime]:
     content = f"{key.id}:{int(expires_at.timestamp())}"
     password = base64.urlsafe_b64encode(f"{content}:{_prove(key, content)}".encode())
     return password.decode(), expires_at
+
+
+def registry_login(key: AccessKey) -> str:
+    """The user and password for the registry, with a colon in between."""
+    password, _ = issue(key, datetime.now(UTC))
+    return f"{USER}:{password}"
 
 
 def find_access_key(

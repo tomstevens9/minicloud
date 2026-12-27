@@ -28,9 +28,10 @@ def test_limits_must_be_positive(option: str) -> None:
         load_settings(["--data-dir", "data", option, "0"], ENVIRONMENT)
 
 
-def test_memory_for_databases_cannot_be_negative() -> None:
-    with pytest.raises(SettingsError, match="--max-database-memory"):
-        load_settings(["--data-dir", "data", "--max-database-memory", "-1"], ENVIRONMENT)
+@pytest.mark.parametrize("option", ["--max-database-memory", "--max-service-memory"])
+def test_memory_cannot_be_negative(option: str) -> None:
+    with pytest.raises(SettingsError, match=option):
+        load_settings(["--data-dir", "data", option, "-1"], ENVIRONMENT)
 
 
 def test_retries_are_like_lambdas_by_default() -> None:
