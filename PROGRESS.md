@@ -15,12 +15,13 @@ history. Keep this file short: replace what is out of date, don't add a diary.
 | 6. Events | Done, reviewed and merged into `main` |
 | 7. Schedules | Done, reviewed and merged into `main` |
 | 8. Console and doc site | Done, reviewed and merged into `main` |
-| 9. OpenTofu and Terraform | Implemented on `claude/affectionate-babbage-hwro9f`, waiting for review |
+| 9. OpenTofu and Terraform | Done, reviewed and merged into `main` |
+| 10. Databases | Specified in `SPEC.md`, not started |
 
 ## Next step
 
-v1 is complete. Review and merge milestone 9, including its acceptance tests, which were not reviewed
-before the implementation. What comes after it hasn't been decided.
+v1 and milestone 9 are complete. Milestone 10, databases, comes next. Start with its "Try first" and
+"Decisions still open" in `SPEC.md`, before writing the acceptance tests.
 
 ## Known gaps
 

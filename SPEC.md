@@ -1,8 +1,8 @@
 # Mini cloud: v1 spec
 
-A small, AWS-compatible cloud that runs on one Linux machine: object storage, identity and functions.
+A small, AWS-compatible cloud that runs on one Linux machine: object storage, identity, functions and PostgreSQL databases.
 
-It is meant to be used, not only tested: services on the machine will depend on it and keep real data in it. Long-running services, such as web apps and databases, run outside it, under systemd or Docker, and use it through the AWS APIs.
+It is meant to be used, not only tested: services on the machine will depend on it and keep real data in it. Long-running services, such as web apps, run outside it, under systemd or Docker, and use it through the AWS APIs. PostgreSQL is the exception, from [milestone 10](#10-databases).
 
 ## Finish line
 
@@ -14,7 +14,7 @@ One acceptance test, using unmodified `boto3` with only the endpoint, region and
 4. Within 30 seconds, a thumbnail made by the function appears in `thumbnails`.
 5. The user is refused when writing to `thumbnails`, and the function is refused when writing to `photos`.
 
-This must pass from a clean checkout, and still pass after the server is restarted between steps 2 and 3. v1 is done when it does and every milestone below is complete.
+This must pass from a clean checkout, and still pass after the server is restarted between steps 2 and 3. v1 is done when it does and milestones 1 to 8 are complete.
 
 ## Architecture
 
@@ -26,13 +26,16 @@ This must pass from a clean checkout, and still pass after the server is restart
 | **Functions** | Function code, containers, invocation, logs |
 | **Events** | Durable queue between storage and functions, with retries, and schedules |
 | **Console** | Web pages for looking after the other components |
+| **Databases** | Database instances, their containers, ports, passwords and storage limits |
 
-- v1 is one process with two ports. The API port serves only AWS requests. The management port serves the health check, the console and the doc site, because any path on the API port, such as `/console`, could be a bucket.
+The databases component, and what this section says about databases, arrive with milestone 10.
+
+- Mini cloud is one process with two ports, and one more for each database. The API port serves only AWS requests. The management port serves the health check, the console and the doc site, because any path on the API port, such as `/console`, could be a bucket.
 - Components are separate Python packages, so they can be split out later.
 - A component calls another only through that component's public interface. It never reads another's tables or files.
 - The gateway authenticates every request and asks identity for a decision before calling a component. The console does the same for its own requests.
-- The gateway routes on the service name in the signature's credential scope: `s3`, `iam`, `lambda` or `scheduler`.
-- Metadata lives in SQLite. Object data and function code live on the filesystem. Everything sits under one data directory.
+- The gateway routes on the service name in the signature's credential scope: `s3`, `iam`, `lambda`, `scheduler` or `rds`.
+- Metadata lives in SQLite. Object data, function code and each database's files live on the filesystem. Everything sits under one data directory.
 
 ## Requirements for every milestone
 
@@ -43,7 +46,7 @@ This must pass from a clean checkout, and still pass after the server is restart
 - **Durability:** an acknowledged write survives killing the process. A failed or interrupted write never leaves a partial object visible.
 - **Memory:** object bodies are streamed. Memory use doesn't grow with object size.
 - **Paths:** bucket names, keys and function names never become filesystem paths directly.
-- **Network:** both ports listen on `127.0.0.1` by default. Neither is safe to expose to the internet.
+- **Network:** both ports listen on `127.0.0.1` by default. Neither is safe to expose to the internet. Database ports listen only on `127.0.0.1`, whatever `--host` says.
 - **Logs:** one structured line per request, with a request ID. Never log secrets, signatures or object contents.
 - **Upgrades:** the database records its schema version. A newer server upgrades an older data directory without losing data. An older server refuses to open a newer one.
 - **Documentation:** Markdown in this repository, updated in the same milestone as the behaviour it describes. It covers getting started, operating the server, and which operations are supported. Milestone 8 builds a site from the same files, so they are the only copy.
@@ -100,7 +103,7 @@ A plain copy of a running server's data directory is not a safe backup, because 
 - Environment variables set on the function. They may hold secrets, so they are never logged.
 - Limits on time, memory, CPU and process count. Not root, and no access to the host filesystem.
 - Temporary credentials for the function's role, and an endpoint setting so `boto3` works inside the handler.
-- Containers can reach the API port, but not the management port or the internet.
+- Containers can reach the API port, but not the management port or the internet. Milestone 10 adds the database ports.
 
 **Done when:** a handler can read a bucket its role allows and not one it doesn't. An infinite loop, a memory hog and a crash each return the right error and leave no container behind.
 
@@ -182,9 +185,79 @@ Tests: `boto3` tests cover each operation and setting above, as in every milesto
 
 **Done when:** the setup of the finish line, written as a configuration with its state in a bucket, is created by one `apply`, and an uploaded image then gets its thumbnail. With both tools, a second `plan` shows no changes, also after the server is restarted. Changing a function's timeout, its code and a role's trust policy updates them in place. While one `apply` holds the lock, another is refused. `destroy` removes everything it created.
 
-## Out of scope for v1
+### 10. Databases
 
-Hosting long-running services, editing users, policies or functions in the console, dashboards and metrics, multiple machines, multiple accounts, HTTPS, presigned URLs, bucket policies and ACLs, versioning, encryption settings, policy conditions, managed policies, function versions and layers, warm containers, and languages other than Python.
+Mini cloud runs PostgreSQL, managed through part of the RDS API. The cost is that it becomes responsible for programs that must keep running. Without databases, a restart interrupts requests for a few seconds. With them, it also disconnects every client of every database.
+
+- Create, describe, modify, delete, start, stop and reboot PostgreSQL instances through the RDS API.
+- One container and one port on `127.0.0.1` for each instance. Any PostgreSQL client can connect with the master user's name and password.
+- Modify changes the master password, the instance class and the allocated storage. Storage can only grow.
+- Limits on memory, CPU and process count from the instance class, and on disk space from the allocated storage.
+- Instances that were running start again with the server. One that crashes is restarted.
+- Functions can connect to an instance at the same address and port as programs on the machine.
+- The backup command includes every instance, whether it is running or stopped.
+- Without Podman, everything else still works, as with functions.
+- `aws_db_instance` works with OpenTofu and Terraform. The [guide](docs/terraform.md) gets an example, which must say that:
+  - `skip_final_snapshot` has to be `true`, or `destroy` is refused;
+  - `apply_immediately` has to be `true` to change the class or storage;
+  - `engine_version` should be `18`, not a minor version, or a newer image shows up as a change in every plan;
+  - the state contains the master password in plain text, unless the configuration uses `password_wo`.
+- The operations guide, `upgrade.sh` and `offsite-backup.sh` work on a machine with databases. An upgrade disconnects their clients.
+
+**Done when:**
+
+- An instance created with `boto3` becomes available through the usual waiter, and an ordinary PostgreSQL client can use it.
+- A committed transaction survives killing the server, and killing the database's own container.
+- A backup taken during writes restores to a server where every instance starts, and has every transaction committed before the backup began.
+- A function can read and write a table.
+- A database that uses too much memory or disk space doesn't affect objects, functions or other databases.
+- The server doesn't put the master password in the data directory, a backup, a log or any program's arguments. A Terraform state that someone keeps in a bucket can still contain it.
+- Deleting an instance leaves no container, port or file behind. Deleting one without `SkipFinalSnapshot` is refused.
+- With both OpenTofu and Terraform, one `apply` creates an instance. A second `plan` shows no changes, also after the server is restarted. Changing the password, class and storage updates the instance in place. `destroy` removes it, whether it is running or stopped.
+- `upgrade.sh` and `offsite-backup.sh` succeed while an instance is running, and the backups they make include it.
+
+#### Supported operations
+
+| Operation | Parameters |
+|---|---|
+| CreateDBInstance | `DBInstanceIdentifier`, `DBInstanceClass`, `Engine` (`postgres`), `EngineVersion`, `AllocatedStorage`, `MasterUsername`, `MasterUserPassword`, `DBName`, `Port`, `BackupRetentionPeriod` (only 0), `PubliclyAccessible`, `CopyTagsToSnapshot`, `DeletionProtection` and `StorageEncrypted` (only false), `AutoMinorVersionUpgrade` (only true), `StorageType` (only `gp3`) |
+| DescribeDBInstances | `DBInstanceIdentifier`, `Filters` (only `dbi-resource-id`), `MaxRecords`, `Marker` |
+| ModifyDBInstance | `DBInstanceIdentifier`, `MasterUserPassword`, `DBInstanceClass`, `AllocatedStorage`, `ApplyImmediately` |
+| DeleteDBInstance | `DBInstanceIdentifier`, `SkipFinalSnapshot` (only true), `DeleteAutomatedBackups` (only true) |
+| StartDBInstance, StopDBInstance, RebootDBInstance | `DBInstanceIdentifier` |
+
+Any other parameter or value returns an error. As in milestone 9, some are accepted only with the value that asks for what happens anyway, because the `hashicorp/aws` provider always sends them. An empty `DBName` or `EngineVersion` counts as left out, for the same reason.
+
+Policies use the usual actions, such as `rds:CreateDBInstance`, on `arn:aws:rds:REGION:000000000000:db:NAME`. They control the API only. Inside a database, PostgreSQL's own roles decide.
+
+| Instance class | Memory | CPUs |
+|---|---|---|
+| `db.t4g.micro` | 1 GiB | 2 |
+| `db.t4g.small` | 2 GiB | 2 |
+| `db.t4g.medium` | 4 GiB | 2 |
+
+#### Decisions still open
+
+- Which PostgreSQL client the acceptance tests use. It would be a new development dependency. The server needs none, because it can run `psql` in the container.
+- Who owns the database files. By default they belong to one of the container's user IDs, so the server can't read or delete them directly. Mapping that user to the server's own is simpler, but gives an attacker who escapes the container access to everything.
+- Which errors to return for a port that is taken, a delete without `SkipFinalSnapshot`, and a change without `ApplyImmediately`. AWS's documentation needs checking for each. The API reference doesn't say for the second.
+- Whether to support `aws_rds_instance_state`, which stops and starts instances. Judging by its source, version 6.75.0 can stop one but not start it again, because it first waits for the instance to be available.
+- What to do with `Iops`. The provider sends it whenever an instance's storage grows to 400 GiB or more. Either accept the value that DescribeDBInstances returns, or limit the storage to less than that.
+
+#### Try first
+
+Four things could change the design, so try them before writing the acceptance tests:
+
+1. Killing the server under load and starting it again, many times, without two containers ever sharing files.
+2. `pg_basebackup` from the separate backup command, while the server runs as a service. The operations guide, `upgrade.sh` and `offsite-backup.sh` start that command without `HOME` and `XDG_RUNTIME_DIR`, which Podman needs to find the server's containers.
+3. The speed of connections passed through the server, compared with a direct one.
+4. `aws_db_instance` against a stub of the API. What the provider sends is known only from its source.
+
+## Out of scope
+
+Hosting long-running services other than PostgreSQL, editing users, policies or functions in the console, dashboards and metrics, multiple machines, multiple accounts, HTTPS, presigned URLs, bucket policies and ACLs, versioning, encryption settings, policy conditions, managed policies, function versions and layers, warm containers, and languages other than Python.
+
+For databases: other engines, Aurora, snapshots, automated backups, point-in-time restore, read replicas, Multi-AZ, parameter and option groups, subnet and security groups, IAM database authentication, Secrets Manager, TLS, encryption settings, tags, maintenance windows, major version upgrades, connections from other machines, also through Tailscale, and databases in the console.
 
 An unsupported operation or setting returns an error. It never silently succeeds.
 
@@ -231,6 +304,21 @@ An unsupported operation or setting returns an error. It never silently succeeds
 - After the server has been down, a schedule that missed any runs makes up for them with one. See "Decisions made".
 - IAM requests must be a POST with the parameters in the body. AWS also accepts them in the URL.
 
+For databases:
+
+- An instance's address is always `127.0.0.1`. Instances share it, so each needs its own port. Without `Port`, one gets the first free port from 5432. In AWS it is always 5432.
+- `BackupRetentionPeriod` is 0 by default, because there are no automated backups. AWS's default is 1.
+- `PubliclyAccessible` is false by default. In AWS, that depends on the subnet group.
+- There are no snapshots, so DeleteDBInstance needs `SkipFinalSnapshot=True`. Without it, the request is refused rather than deleting data that the caller expected to keep.
+- There is no maintenance window. Changing the class or storage needs `ApplyImmediately=True`. AWS would otherwise wait for the window.
+- The allocated storage is checked regularly, not enforced on each write, so an instance can briefly exceed it. One that does is stopped, with the status `storage-full`, until its storage is increased.
+- A stopped instance stays stopped. AWS starts it again after seven days.
+- Connections aren't encrypted. RDS requires TLS by default from PostgreSQL 15.
+- An instance has no `DBSubnetGroup`, security groups, parameter groups or tags in answers, because they don't exist here.
+- The master user isn't a member of `rds_superuser`, which doesn't exist here. It can create databases and roles, and install only the extensions that PostgreSQL trusts.
+- Restarting Mini cloud restarts every database.
+- CreateDBInstance is authorised only on the instance, not on parameter, option or subnet groups.
+
 ## Facts to build on
 
 Observed from `boto3` 1.45.8 against a plain HTTP endpoint on `localhost`:
@@ -255,6 +343,26 @@ Observed from OpenTofu 1.13.13 with version 6.75.0 of the `hashicorp/aws` provid
 - State is uploaded with `x-amz-checksum-sha256`, unless `skip_s3_checksum` is set. Terraform 1.17.3 uploads a state of more than 5 MB in parts, whose SHA-256 checksums we don't support, so the guide sets `skip_s3_checksum`. OpenTofu uploads it in one piece. With `use_lockfile`, the lock is an object written with `If-None-Match`.
 
 Signature Version 4 needs the original secret key, so access keys can't be stored as hashes. Restrict the data directory to the server's user.
+
+For databases, from the RDS service description in `boto3`, and from the documentation of AWS and PostgreSQL. None has been tried against real RDS:
+
+- RDS uses form-encoded POST requests and XML answers, like IAM. The version is `2014-10-31`.
+- The identifier is stored in lower case and isn't case-sensitive. The password has 8 to 128 printable ASCII characters, without `/`, `"` or `@`.
+- Creating an instance is asynchronous. The `db_instance_available` waiter asks every 30 seconds, up to 60 times. It gives up at once on the status `failed`.
+- A missing instance is `DBInstanceNotFound` (404). A duplicate is `DBInstanceAlreadyExists` (400), and an operation in the wrong state is `InvalidDBInstanceState` (400).
+- PostgreSQL accepts a password that is already a SCRAM verifier, and stores it as it is.
+- `pg_basebackup` copies a whole running server, not single databases. PostgreSQL's data files can't be used by another major version.
+- PostgreSQL 18 is supported until November 2030, and 19 came out in November 2026.
+
+For databases, from the source of version 6.75.0 of the `hashicorp/aws` provider. None of this has been observed yet:
+
+- `aws_db_instance` always sends `AutoMinorVersionUpgrade`, `BackupRetentionPeriod`, `CopyTagsToSnapshot`, `DBName`, `DeletionProtection`, `EngineVersion`, `PubliclyAccessible` and `StorageEncrypted` when it creates an instance, and `DeleteAutomatedBackups` when it deletes one. `DBName` and `EngineVersion` are empty if the configuration leaves them out.
+- It finds an instance by its `DbiResourceId`, with the filter `dbi-resource-id`. The ID must be `db-` followed by letters and digits, and must never change.
+- It sends `ApplyImmediately` with every change, false by default. Changing only `apply_immediately` in a configuration sends a ModifyDBInstance that changes nothing, which must succeed.
+- `StorageType` must be `gp3` in answers, as is AWS's default. With any other, the provider sends `Iops` with every change of storage.
+- `EngineVersion` in answers is the full version, such as `18.1`. The provider then sees no difference from `18`.
+- After creating or changing an instance, it waits a minute, and then for the status `available` three times in a row, 10 seconds apart. It accepts `storage-full` while it waits, but gives up on `stopped` and `failed`.
+- After deleting one, it gives up on the status `stopped`, `failed` or `rebooting`. So the status must be `deleting` as soon as DeleteDBInstance has answered.
 
 ## Decisions made
 
@@ -315,3 +423,18 @@ Signature Version 4 needs the original secret key, so access keys can't be store
 - **Deleting an object or a failed event asks for confirmation** on a page of its own, because neither can be undone.
 - **A form is accepted only from the console's own pages**, which its `Origin` header shows. A cookie that is limited to the same site isn't enough, because browsers count every port of a machine as one site. A bucket or another program there could then act for the person who is signed in.
 - **Nothing that is downloaded is displayed.** Every object is sent as an unknown type and as a file to save. Otherwise, a page stored in a bucket could act for whoever opens it.
+
+For databases, before any of it was built:
+
+- **PostgreSQL in rootless Podman**, for the same reasons as functions. The code that runs Podman belongs to the functions component now. It moves to a shared module, because components can't use each other's internals.
+- **Databases stop and start with the server.** The alternative is a systemd unit for each, which survives restarts of Mini cloud. That needs a way for an unprivileged server to manage units, and wouldn't work when it is run by hand. On a normal stop, PostgreSQL gets time to shut down cleanly, so the unit's `TimeoutStopSec` must grow from 30 seconds. `upgrade.sh` waits up to a minute for the health check, so that must not wait for the databases to start.
+- **Database ports stay on `127.0.0.1`**, also when `--host` is a Tailscale address. Connections aren't encrypted by PostgreSQL, and the firewall rules cover only the ports of the server. Programs on other machines can forward a port through SSH.
+- **Never two servers on one database.** After a crash, the old container must be gone before a new one starts on the same files, or they could be corrupted. PostgreSQL's own lock file can't be relied on between containers. Database containers need a label of their own, because functions remove every container with theirs at startup.
+- **Database containers have no network either.** PostgreSQL listens on a Unix socket in a mounted directory, and the server passes connections on from the port. In a function's container, the supervisor does the same, as it does for the API. This keeps databases off the internet, but all traffic goes through Python. Measure this early.
+- **The password is never stored.** The server works out the SCRAM verifier when the request arrives, and keeps only that. Python's standard library is enough.
+- **Functions can reach every database port**, but still need a password. AWS would use security groups.
+- **Backups use `pg_basebackup`** for running instances, and a copy of the files for stopped ones. An instance that is still being created is left out. The copy is written beside the backup first, because the archive needs to know its size, so a backup temporarily needs more space. The operations guide says how much, also for off-site backups.
+- **One major version: 18.** 19 is only weeks old. Minor updates come with a newer image, which `build-runtime` fetches, as `upgrade.sh` already runs it. A later Mini cloud that moves to another major version must still run 18, or refuse to start those instances. It must never open their files with the wrong version.
+- **A limit on total memory**, set with `--max-database-memory` and 2 GiB by default. Beyond it, creating, starting or enlarging an instance returns `InsufficientDBInstanceCapacity`.
+- **A nearly full disk stops databases** before it is completely full, with the status `storage-full`. Making them read-only isn't enough, because any client can turn that off.
+- **A database that keeps crashing** is restarted with increasing delays. After five failures in a row its status is `failed`. Its files are kept, and it is tried again when the server next starts.
