@@ -353,6 +353,10 @@ The server also runs PostgreSQL, managed through part of Amazon RDS's API, or wi
 
 Settings and secrets for programs, such as API keys, can be kept in the server, through part of Parameter Store's API, or with OpenTofu and Terraform. The [guide to parameters](docs/parameters.md) shows how.
 
+## Images
+
+Container images that you build can be kept in the server too, through part of Amazon ECR's API. Docker and Podman push and pull them. The [guide to images](docs/images.md) shows how.
+
 ## Console
 
 The console is a few plain web pages, on a port of its own. While the server from the quickstart runs, open <http://127.0.0.1:9001/console/>, and sign in with an access key and its secret: the admin's, or those of a user. You can:
@@ -389,6 +393,7 @@ Every page needs the same permissions as the API would, and says which one is mi
 | `--max-functions` | `10` | How many functions may run at once |
 | `--max-database-memory` | `2048` | How many MiB of memory all running [databases](docs/databases.md) may have together |
 | `--retry-delay` | `60` | Seconds to wait after a function first fails to handle an event. The second wait is twice as long |
+| `--unused-layer-delay` | `3600` | Seconds after the last push to a repository until layers that no [image](docs/images.md) uses are removed |
 | `MINICLOUD_ADMIN_ACCESS_KEY_ID` | Required | The admin's access key |
 | `MINICLOUD_ADMIN_SECRET_ACCESS_KEY` | Required | The admin's secret |
 | `MINICLOUD_REGION` | `home-1` | The region that clients must use. [OpenTofu and Terraform](docs/terraform.md#choosing-a-region) need the name of a real one |
@@ -399,7 +404,7 @@ A newer server upgrades the data directory when it starts. After that, older ser
 
 ## Supported operations
 
-S3, IAM, Lambda, EventBridge Scheduler, RDS and Parameter Store are supported so far. Anything not listed here returns an error, and never silently succeeds.
+S3, IAM, Lambda, EventBridge Scheduler, RDS, Parameter Store and ECR are supported so far. Anything not listed here returns an error, and never silently succeeds.
 
 ### S3
 
@@ -467,6 +472,20 @@ The only schedule group is `default`.
 | DescribeParameters | With pagination, and the filter `Name` with `Equals` |
 | DeleteParameter | |
 | ListTagsForResource | The list is always empty |
+
+### ECR
+
+| Operations | Notes |
+|---|---|
+| CreateRepository | With `imageTagMutability` and `imageScanningConfiguration`, but only for tags that can move, and no scanning |
+| DescribeRepositories, ListImages | With pagination |
+| DescribeImages | By tag or digest, or all of them with pagination |
+| DeleteRepository | With `force` |
+| BatchDeleteImage | |
+| GetAuthorizationToken | For `docker login` and `podman login` |
+| ListTagsForResource | The list is always empty |
+
+Docker and Podman can push and pull, but not list or delete images. Mounting a layer from another repository isn't supported, so clients send it again.
 
 ## Cleaning up abandoned uploads
 

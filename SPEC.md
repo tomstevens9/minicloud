@@ -298,12 +298,14 @@ Keep images that were built on the machine, such as recipe-store's, through part
 
 | Operation | Parameters |
 |---|---|
-| CreateRepository | `repositoryName`, `imageTagMutability` (only `MUTABLE`), `imageScanningConfiguration` (only with `scanOnPush` false) |
+| All that name a repository | `registryId` (only that of the account) |
+| CreateRepository | `repositoryName`, `imageTagMutability` (only `MUTABLE`), `imageScanningConfiguration` (only with `scanOnPush` false), `tags` (only empty) |
 | DescribeRepositories | `repositoryNames`, `maxResults`, `nextToken` |
 | DeleteRepository | `repositoryName`, `force` |
 | ListImages, DescribeImages | `repositoryName`, `imageIds` (only DescribeImages), `maxResults`, `nextToken` |
 | BatchDeleteImage | `repositoryName`, `imageIds` |
 | GetAuthorizationToken | None |
+| ListTagsForResource | `resourceArn`. The list is always empty |
 
 **Done when:** an image of 1 GB pushed by Docker is pulled by Podman with the same digest, while the server uses less than 200 MB of memory. A push that is interrupted leaves no image, and can be repeated. A user who may only pull can't push. Deleting an image frees its space, but not layers that another one uses. Images are in backups. With both tools, a second `plan` shows no changes.
 
@@ -452,6 +454,11 @@ For parameters, images and services:
 - Only the newest version of a parameter is kept, and its number can't be used to read it. `StringList`, tags, `KeyId`, policies, other tiers and data types, an `AllowedPattern` and filters other than `Name` with `Equals` return `NotImplemented`, which is not a Systems Manager error in AWS.
 - DescribeParameters leaves out `LastModifiedUser`.
 - The address of a repository is `127.0.0.1:9000/NAME`, or whatever `--host` and `--port` say. In AWS it is on `amazonaws.com`, and uses HTTPS. Docker accepts plain HTTP only from `127.0.0.0/8`. For any other address, it must be told to.
+- An immutable tag, scanning, encryption settings, tags, filters and every other operation of ECR return `NotImplemented`, which is not an ECR error in AWS. A repository's `encryptionConfiguration` is left out of answers.
+- Docker's protocol can't delete images, list tags or repositories, or mount a layer from another repository. The first three are `UNSUPPORTED`, and clients send the layer instead. Only SHA-256 digests work.
+- An image that is in a list, such as one for several processors, can be deleted together with that list, in one request.
+- Layers that no image uses are removed an hour after the last push to their repository, or whatever `--unused-layer-delay` says. AWS doesn't say when it does so.
+- A push that would leave too little free space gets the error `DENIED`, because clients show its message and don't try again.
 - `awsvpc` tasks have no network interface, subnets or security groups. AWS requires a `networkConfiguration` for them. Here it is refused, because it would have no effect.
 - A task definition must name its network mode. AWS's default is `bridge`, which doesn't exist here.
 - `deploymentConfiguration` must ask for a minimum of 0% and a maximum of 100%. AWS's defaults, 100% and 200%, start the new task before stopping the old one.
@@ -522,7 +529,7 @@ For the same, from the source of version 6.75.0 of the `hashicorp/aws` provider.
 - After creating a cluster, it waits 10 seconds, and then for the status `ACTIVE`.
 - Every change to a task definition registers a new one and deregisters the old.
 - `aws_ssm_parameter` always sends `AllowedPattern`, which is empty if left out, and `Overwrite`. It reads the value with `WithDecryption`, then the rest with DescribeParameters, and then the tags with ListTagsForResource. When it changes a parameter, it sends the description only if that has changed.
-- `aws_ecr_repository` always sends `imageTagMutability`.
+- `aws_ecr_repository` always sends `imageTagMutability`, and `registryId` when it deletes one. After that it asks until the repository is gone.
 
 ## Decisions made
 
@@ -616,6 +623,9 @@ For parameters, images and services, before any of it was built:
 - **GetParameters refuses the whole request** if one of the parameters isn't allowed. AWS says only that it checks each of them.
 - **`a` and `/a` are two parameters with one ARN,** because AWS leaves out the `/` there. A policy can't tell them apart, and the ARN finds `a` if both exist.
 - **A registry of our own, not GitHub's.** Otherwise, deploying a program built on this machine needs the internet and an account elsewhere. It is also the part that could most easily be left out: recipe-store is the only service that needs it.
+- **The registry's passwords aren't stored.** Each names its access key and when it expires, and has an HMAC made with that key's secret. So it survives a restart, and stops working when the key is deleted.
+- **Uploads of layers that aren't finished are forgotten in a restart.** Docker and Podman never continue them from another connection, but start the layer again.
+- **Errors of ECR that AWS doesn't document:** a wrong signature is `InvalidSignatureException`, as in Lambda. A `maxResults` together with names, and an `imageId` without a tag and digest, are `InvalidParameterException`. None has been checked against real AWS.
 - **Tailscale stays a sidecar**, as it is today. It gives each service a name and a certificate, so Mini cloud needs neither HTTPS nor a load balancer. Its configuration file is written by the container's command from an environment variable, because there are no bind mounts.
 - **Services stop and start with the server**, like databases. `TimeoutStopSec` must allow for the longest `stopTimeout`.
 - **Volumes are copied while their task is paused.** No program can write in the meantime, so the copy is what the disk would hold after a power cut, from which SQLite recovers. Stopping the service would interrupt it for longer.

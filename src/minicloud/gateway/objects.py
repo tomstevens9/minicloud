@@ -1,21 +1,20 @@
 """Operations on single objects."""
 
-from collections.abc import Callable, Iterator
+from collections.abc import Callable
 
 from starlette.concurrency import run_in_threadpool
-from starlette.responses import Response, StreamingResponse
-from starlette.types import Receive, Scope, Send
+from starlette.responses import Response
 
 from minicloud.gateway.call import Call, arn, encode_sha256
 from minicloud.gateway.errors import S3Error
 from minicloud.gateway.ranges import ByteRange, parse_range
+from minicloud.gateway.streams import FileResponse, write_body
 from minicloud.gateway.times import http_date
 from minicloud.storage import (
     Digests,
     ObjectInfo,
     ObjectNotFound,
     ObjectProperties,
-    ObjectReader,
     Upload,
 )
 
@@ -24,9 +23,6 @@ _DEFAULT_CONTENT_TYPE = "binary/octet-stream"
 
 # The most that PutObject or UploadPart accepts. Larger objects need a multipart upload.
 _MAX_UPLOAD = 5 * 1024 * 1024 * 1024
-
-# Moving work to a thread has a cost, so the body is handled in pieces of about this size.
-_CHUNK = 1024 * 1024
 
 
 async def put_object(call: Call) -> Response:
@@ -79,13 +75,7 @@ async def receive_upload(call: Call, create: Callable[[int], Upload]) -> Digests
         raise S3Error("EntityTooLarge")
 
     with await run_in_threadpool(create, int(length)) as upload:
-        waiting = bytearray()
-        async for chunk in call.request.stream():
-            waiting += chunk
-            if len(waiting) >= _CHUNK:
-                await run_in_threadpool(upload.write, waiting)
-                waiting = bytearray()
-        await run_in_threadpool(upload.write, waiting)
+        await write_body(call.request.stream(), upload.write)
         digests = upload.digests()
         call.check_integrity(digests)
         await run_in_threadpool(upload.commit)
@@ -116,7 +106,7 @@ async def get_object(call: Call) -> Response:
         file.close()
         raise
     length = byte_range.length if byte_range else info.size
-    return _FileResponse(file, length, status, headers)
+    return FileResponse(file, length, status, headers)
 
 
 def _matches(if_match: str | None, etag: str) -> bool:
@@ -169,25 +159,3 @@ def _checksum_headers(crc32: str) -> dict[str, str]:
     # A composite checksum ends with a dash and the number of parts.
     checksum_type = "COMPOSITE" if "-" in crc32 else "FULL_OBJECT"
     return {"x-amz-checksum-crc32": crc32, "x-amz-checksum-type": checksum_type}
-
-
-class _FileResponse(StreamingResponse):
-    """Sends part of an open file, and always closes it, even if the client goes away."""
-
-    def __init__(
-        self, file: ObjectReader, length: int, status: int, headers: dict[str, str]
-    ) -> None:
-        super().__init__(_read(file, length), status, headers)
-        self._file = file
-
-    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
-        try:
-            await super().__call__(scope, receive, send)
-        finally:
-            self._file.close()
-
-
-def _read(file: ObjectReader, length: int) -> Iterator[bytes]:
-    while length and (chunk := file.read(min(_CHUNK, length))):
-        length -= len(chunk)
-        yield chunk

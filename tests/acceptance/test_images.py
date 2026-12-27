@@ -227,7 +227,9 @@ def test_unsupported_setting(ecr: ECRClient, setting: dict[str, Any]) -> None:
         ),
         pytest.param(
             lambda ecr, name: ecr.put_lifecycle_policy(
-                repositoryName=name, lifecyclePolicyText='{"rules": []}'
+                # boto3 itself refuses a shorter one.
+                repositoryName=name,
+                lifecyclePolicyText='{"rules": []}'.ljust(100),
             ),
             id="lifecycle",
         ),

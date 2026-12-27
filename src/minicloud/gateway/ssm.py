@@ -3,32 +3,21 @@
 https://docs.aws.amazon.com/systems-manager/latest/APIReference/API_Operations.html
 """
 
-import json
-from collections.abc import Callable, Mapping
+from collections.abc import Mapping
 from dataclasses import dataclass
-from datetime import UTC, datetime
 from typing import Any
-
-from starlette.concurrency import run_in_threadpool
-from starlette.requests import Request
-from starlette.responses import Response
 
 from minicloud.gateway.errors import RequestError, SSMError
 from minicloud.gateway.json_api import (
-    SIGNING_HEADERS,
     invalid,
     not_implemented,
     page_token,
-    parse_parameters,
-    read_body,
     read_page_token,
     refuse_unknown,
     service_code,
-    sha256,
     text,
 )
-from minicloud.gateway.signature import SignedRequest, authenticate, is_known
-from minicloud.identity import AccessKey, Identity
+from minicloud.gateway.target_api import TargetCall, TargetOperation, TargetService
 from minicloud.parameters import (
     InvalidParameter,
     Parameter,
@@ -41,9 +30,6 @@ from minicloud.parameters import (
     check_name,
 )
 
-_TARGET = "x-amz-target"
-_PREFIX = "AmazonSSM."
-_CONTENT_TYPE = "application/x-amz-json-1.1"
 # Far more than the longest value needs, even if each character of it takes six in JSON.
 _MAX_BODY = 256 * 1024
 _MAX_NAMES = 10
@@ -68,21 +54,8 @@ _PARAMETERS_ERRORS: dict[type[ParametersError], str] = {
 }
 
 
-@dataclass(frozen=True)
-class _Call:
-    parameters: Parameters
-    given: Mapping[str, Any]
-    """What is in the request's JSON."""
-    authorise: Callable[[str], None]
-    """Refuses unless the caller may perform the operation on an ARN."""
-
-
-@dataclass(frozen=True)
-class _Operation:
-    handle: Callable[[_Call], object]
-    """Returns the answer. It must call `authorise` before anything else that uses a parameter."""
-    known: frozenset[str]
-    """What the request may have. Anything else is refused."""
+_Call = TargetCall[Parameters]
+_Operation = TargetOperation[Parameters]
 
 
 @dataclass(frozen=True)
@@ -101,7 +74,7 @@ class _Reference:
 
 def _put(call: _Call) -> object:
     name = _name(call.given, "Name")
-    call.authorise(call.parameters.arn(name))
+    call.authorise(call.component.arn(name))
     for option, only in {"Tier": "Standard", "DataType": "text", "AllowedPattern": ""}.items():
         if text(call.given, option, only) != only:
             raise not_implemented(option)
@@ -113,7 +86,7 @@ def _put(call: _Call) -> object:
         if kind not in _TYPES:
             raise invalid(f"Type must be {' or '.join(_TYPES)}.")
         secret = _TYPES[kind]
-    version = call.parameters.put(
+    version = call.component.put(
         name,
         text(call.given, "Value"),
         secret=secret,
@@ -130,7 +103,7 @@ def _get(call: _Call) -> object:
     _refuse_selector(wanted)
     for name in wanted.names:
         check_name(name)
-    found = {parameter.name: parameter for parameter in call.parameters.find(wanted.names)}
+    found = {parameter.name: parameter for parameter in call.component.find(wanted.names)}
     for name in wanted.names:
         if name in found:
             return {"Parameter": _with_value(call, found[name], decrypt=decrypt)}
@@ -151,7 +124,7 @@ def _get_several(call: _Call) -> object:
     for reference in wanted.values():
         _refuse_selector(reference)
     every_name = [name for reference in wanted.values() for name in reference.names]
-    existing = {parameter.name: parameter for parameter in call.parameters.find(every_name)}
+    existing = {parameter.name: parameter for parameter in call.component.find(every_name)}
     found: dict[str, Parameter] = {}
     missing = []
     for identifier, reference in wanted.items():
@@ -176,7 +149,7 @@ def _describe(call: _Call) -> object:
     after = read_page_token(text(call.given, "NextToken")) if "NextToken" in call.given else ""
     if after is None:
         raise SSMError("InvalidNextToken", "NextToken is not valid.")
-    page = call.parameters.list_parameters(
+    page = call.component.list_parameters(
         names=_names_in_filter(call.given.get("ParameterFilters")), after=after, limit=size
     )
     answer: dict[str, object] = {"Parameters": [_without_value(call, one) for one in page.entries]}
@@ -187,8 +160,8 @@ def _describe(call: _Call) -> object:
 
 def _delete(call: _Call) -> object:
     name = _name(call.given, "Name")
-    call.authorise(call.parameters.arn(name))
-    call.parameters.delete(name)
+    call.authorise(call.component.arn(name))
+    call.component.delete(name)
     return {}
 
 
@@ -197,9 +170,9 @@ def _list_tags(call: _Call) -> object:
     if text(call.given, "ResourceType") != "Parameter":
         raise not_implemented("ResourceType")
     name = _name(call.given, "ResourceId")
-    call.authorise(call.parameters.arn(name))
+    call.authorise(call.component.arn(name))
     try:
-        call.parameters.get(name)
+        call.component.get(name)
     except ParameterNotFound as error:
         raise SSMError("InvalidResourceId", str(error)) from None
     return {"TagList": []}
@@ -231,53 +204,7 @@ _OPERATIONS = {
 }
 
 
-# Requests
-
-
-class SsmApi:
-    def __init__(self, identity: Identity, parameters: Parameters, region: str) -> None:
-        self._identity = identity
-        self._parameters = parameters
-        self._region = region
-
-    async def respond(self, request: Request, signed: SignedRequest) -> Response:
-        known = await run_in_threadpool(is_known, signed, self._identity)
-        too_long = SSMError(
-            "RequestEntityTooLargeException", f"A request may have {_MAX_BODY} bytes."
-        )
-        body = await read_body(request, _MAX_BODY, too_long, keep=known)
-        return _json(await run_in_threadpool(self._perform, request, signed, body))
-
-    def _perform(self, request: Request, signed: SignedRequest, body: bytes) -> object:
-        caller = authenticate(
-            signed, self._identity, self._region, datetime.now(UTC), body_sha256=sha256(body)
-        )
-        target = request.headers.get(_TARGET, "")
-        action = target.removeprefix(_PREFIX)
-        operation = _OPERATIONS.get(action) if target.startswith(_PREFIX) else None
-        if (
-            operation is None
-            or request.method != "POST"
-            or signed.raw_path != b"/"
-            or signed.query_string
-        ):
-            raise SSMError("NotImplemented", "This operation is not implemented.")
-        for header in request.headers:
-            if header.startswith("x-amz-") and header not in SIGNING_HEADERS | {_TARGET}:
-                raise not_implemented(header)
-        given = parse_parameters(body)
-        refuse_unknown(given, operation.known)
-
-        def authorise(arn: str) -> None:
-            self._authorise(caller, f"ssm:{action}", arn)
-
-        return operation.handle(_Call(self._parameters, given, authorise))
-
-    def _authorise(self, caller: AccessKey, action: str, arn: str) -> None:
-        if not self._identity.is_allowed(caller, action, arn):
-            raise SSMError(
-                "AccessDeniedException", f"You are not authorized to perform {action} on {arn}."
-            )
+SERVICE = TargetService("ssm", "AmazonSSM.", _MAX_BODY, SSMError, _OPERATIONS)
 
 
 # Parameters
@@ -293,10 +220,10 @@ def _name(given: Mapping[str, Any], key: str) -> str:
 
 def _reference(call: _Call, identifier: str) -> _Reference:
     identifier = identifier.strip(" ")
-    prefix = call.parameters.arn("")
+    prefix = call.component.arn("")
     if not identifier.startswith("arn:"):
         name, _, selector = identifier.partition(":")
-        return _Reference(call.parameters.arn(name), (name,), selector)
+        return _Reference(call.component.arn(name), (name,), selector)
     if not identifier.startswith(prefix):
         # Something in another region or account, which nobody has shared.
         return _Reference(identifier, (identifier,), "")
@@ -363,17 +290,13 @@ def _without_value(call: _Call, parameter: Parameter) -> dict[str, object]:
 def _summary(call: _Call, parameter: Parameter) -> dict[str, object]:
     """What all answers about a parameter have in common."""
     return {
-        "ARN": call.parameters.arn(parameter.name),
+        "ARN": call.component.arn(parameter.name),
         "DataType": "text",
         "LastModifiedDate": parameter.modified_at.timestamp(),
         "Name": parameter.name,
         "Type": "SecureString" if parameter.secret else "String",
         "Version": parameter.version,
     }
-
-
-def _json(content: object) -> Response:
-    return Response(json.dumps(content), media_type=_CONTENT_TYPE)
 
 
 def describe_error(error: Exception) -> RequestError:
@@ -385,12 +308,3 @@ def describe_error(error: Exception) -> RequestError:
     if isinstance(error, ParametersError):
         return SSMError(_PARAMETERS_ERRORS[type(error)], str(error))
     return SSMError("InternalServerError", "The request failed because of an internal error.")
-
-
-def error_response(error: RequestError) -> Response:
-    return Response(
-        json.dumps({"__type": error.code, "message": error.message}),
-        error.status,
-        {**error.headers, "x-amzn-errortype": error.code},
-        _CONTENT_TYPE,
-    )

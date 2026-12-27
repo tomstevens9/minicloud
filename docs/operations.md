@@ -188,15 +188,15 @@ cd /
 runuser -u minicloud -- /opt/minicloud/.venv/bin/python -m minicloud backup --data-dir /var/lib/minicloud "/var/backups/minicloud/$(date +%Y-%m-%d-%H%M%S).tar"
 ```
 
-- **A backup contains secret keys**, as well as all the objects, functions with their environment variables and recent logs, schedules, [parameters](parameters.md) with their values, databases, and events that are waiting or have failed. It doesn't contain the master passwords of databases, but does contain hashes of them. After restoring, waiting events are delivered, so functions may run again for objects that they had already dealt with. Schedules make up for the time since the backup with one run each, and any that were deleted since then are back. Only its owner can read it. Keep it that way for any copies, and encrypt those that leave the machine.
+- **A backup contains secret keys**, as well as all the objects, functions with their environment variables and recent logs, schedules, [parameters](parameters.md) with their values, databases, [images](images.md), and events that are waiting or have failed. It doesn't contain the master passwords of databases, but does contain hashes of them. After restoring, waiting events are delivered, so functions may run again for objects that they had already dealt with. Schedules make up for the time since the backup with one run each, and any that were deleted since then are back. Only its owner can read it. Keep it that way for any copies, and encrypt those that leave the machine.
 - **Copy backups to another machine.** One on the same disk doesn't help when the disk fails. [Backing up off-site](#backing-up-off-site) does this every night.
 - **Back up `/etc/minicloud/minicloud.env` too.** It has the admin's secret, which isn't in the data.
-- Every backup is complete, so it takes as much space as the objects and databases do. Old ones are not removed for you.
+- Every backup is complete, so it takes as much space as the objects, images and databases do. Old ones are not removed for you.
 - A backup on the same disk as the data is refused if it would leave less than 1,024 MiB free, so that the server can keep working. If you change `--min-free-mib` for the server, add the same option to this command.
 - **Databases need twice the space while a backup is made,** because each is first copied beside the backup. Changes made during the copy are in it too, and take up more. A database can be used in the meantime. If one is just starting or stopping, the backup waits for up to 5 minutes, and then fails.
 - Each database is copied at a slightly different time, and before the objects. So a program that stores something in a database and a bucket at once can find an object that its database doesn't know about.
-- Objects and functions' code deleted during a backup take up space until it finishes.
-- The images that functions and databases run in aren't included. On a new machine, follow [Running functions](#running-functions).
+- Objects, images and functions' code deleted during a backup take up space until it finishes.
+- The images that functions and databases themselves run in aren't included. On a new machine, follow [Running functions](#running-functions).
 - The file appears under its name only once it is complete. If the command is killed, it can leave a hidden directory next to it, which you can remove.
 
 **Don't copy `/var/lib/minicloud` while the server is running.** The database and the object files may not match, and nothing tells you so. A copy made while the server is stopped is safe if it has everything.

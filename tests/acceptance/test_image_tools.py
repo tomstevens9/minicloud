@@ -191,7 +191,7 @@ def test_what_a_user_may_not_do(server: Server, ecr: ECRClient, user: User, tool
     tool.build(image, "changed")
     refused = tool.push(image)
     assert refused.returncode
-    assert re.search("denied|403|forbidden", refused.stderr + refused.stdout, re.IGNORECASE)
+    assert re.search("not authorized|denied", refused.stderr + refused.stdout, re.IGNORECASE)
 
     succeed(tool.run("rmi", "--force", image))
     succeed(tool.pull(image))

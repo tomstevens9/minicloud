@@ -20,13 +20,14 @@ import sys
 import tempfile
 from collections.abc import Iterator, Mapping, Sequence
 from contextlib import contextmanager, suppress
+from ipaddress import ip_address
 from pathlib import Path
 from types import FrameType
 
 import uvicorn
 from starlette.types import ASGIApp
 
-from minicloud import databases, events, functions, identity, parameters, storage
+from minicloud import databases, events, functions, identity, parameters, registry, storage
 from minicloud.backup import BackupError, Snapshot, back_up, is_unfinished, restore
 from minicloud.console import Console
 from minicloud.database import NewerDataDirectory
@@ -39,6 +40,7 @@ from minicloud.identity import AccessKey, Identity
 from minicloud.logs import configure_logging
 from minicloud.management import Management
 from minicloud.parameters import Parameters
+from minicloud.registry import Registry
 from minicloud.settings import (
     CopySettings,
     SettingsError,
@@ -115,6 +117,7 @@ def _snapshots(settings: CopySettings) -> dict[str, Snapshot]:
         "identity": identity.snapshot,
         "functions": functions.snapshot,
         "parameters": parameters.snapshot,
+        "registry": registry.snapshot,
         # After storage. See the documentation of events.snapshot.
         "events": of_events,
     }
@@ -186,6 +189,13 @@ def _start(arguments: Sequence[str]) -> None:
             objects = Storage(settings.data_dir / "storage", settings.min_free)
             users = Identity(admin, settings.data_dir / "identity")
             values = Parameters(settings.data_dir / "parameters", settings.region)
+            images = Registry(
+                settings.data_dir / "registry",
+                settings.region,
+                _registry_address(settings.host, settings.port),
+                settings.min_free,
+                settings.unused_layer_delay,
+            )
             instances = Databases(
                 settings.data_dir / "databases",
                 runtime_dir / "databases",
@@ -222,9 +232,19 @@ def _start(arguments: Sequence[str]) -> None:
             _listen_for_functions(runtime_dir / "api"),
         ]
         management_socket = _listen(settings.host, settings.management_port)
-        gateway = Gateway(users, objects, code, queue.schedules, instances, values, settings.region)
+        gateway = Gateway(
+            users, objects, code, queue.schedules, instances, values, images, settings.region
+        )
         management = Management(
-            [objects.check, users.check, code.check, queue.check, instances.check, values.check],
+            [
+                objects.check,
+                users.check,
+                code.check,
+                queue.check,
+                instances.check,
+                values.check,
+                images.check,
+            ],
             Console(users, objects, code, queue, settings.region),
             DocSite(settings.docs_dir),
         )
@@ -235,6 +255,16 @@ def _start(arguments: Sequence[str]) -> None:
         )
     finally:
         shutil.rmtree(runtime_dir, ignore_errors=True)
+
+
+def _registry_address(host: str, port: int) -> str:
+    """What the names of images start with, which must be somewhere that clients can connect to."""
+    with suppress(ValueError):
+        address = ip_address(host)
+        if address.is_unspecified:
+            # The server listens on every address, so on this one too.
+            host = "127.0.0.1" if address.version == 4 else "::1"
+    return f"[{host}]:{port}" if ":" in host else f"{host}:{port}"
 
 
 def _allow_many_open_files() -> None:
