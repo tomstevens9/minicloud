@@ -15,8 +15,9 @@ from pathlib import Path
 
 import pytest
 
-from minicloud.databases import snapshot
+from minicloud.databases import Databases, snapshot
 from minicloud.databases.backups import send_copy
+from minicloud.databases.container import Container
 from minicloud.databases.keeper import Space
 from minicloud.databases.store import DATABASE, Goal, Record, Store
 
@@ -57,6 +58,41 @@ def add_stopped(store: Store, directory: Path, name: str, port: int = 5432) -> R
     (data / "PG_VERSION").write_text("18\n")
     (data / "postmaster.pid").write_text("1\n")
     return record
+
+
+# Creating and deleting
+
+
+def test_new_directory_survives_a_power_cut(
+    directory: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """What is written in it later is flushed too, but that doesn't have to include its name."""
+    directory.mkdir()
+    instance = directory / "instance"
+    flushed = []
+
+    def fsync(descriptor: int) -> None:
+        flushed.append((Path(os.readlink(f"/proc/self/fd/{descriptor}")), instance.exists()))
+
+    monkeypatch.setattr("minicloud.databases.container.os.fsync", fsync)
+    Container(instance, tmp_path / "sockets", "name", "server").prepare()
+
+    assert (directory, True) in flushed
+
+
+def test_deletion_that_finishes_late_leaves_a_new_instance_alone(
+    store: Store, directory: Path, tmp_path: Path
+) -> None:
+    with closing(Databases(directory, tmp_path / "sockets", "home-1")) as databases:
+        deleted = databases._add_keeper(add(store, "name"))
+        # As soon as this is done, the name can be used again.
+        store.remove("name")
+        record = add(store, "name")
+        databases._add_keeper(record)
+
+        deleted._on_deleted()
+
+        assert asyncio.run(databases.get("name")).resource_id == record.resource_id
 
 
 # Space

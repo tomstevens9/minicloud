@@ -22,6 +22,7 @@ from minicloud.databases.container import (
     Container,
     ContainerEnded,
     Running,
+    flush_directory,
     remove_files,
 )
 from minicloud.databases.image import postgres_version
@@ -356,8 +357,4 @@ def _size(directory: Path) -> int:
 def _remove_durably(path: Path) -> None:
     """If this were undone by a power cut, the backup would replace what was written since."""
     path.unlink()
-    descriptor = os.open(path.parent, os.O_RDONLY)
-    try:
-        os.fsync(descriptor)
-    finally:
-        os.close(descriptor)
+    flush_directory(path.parent)

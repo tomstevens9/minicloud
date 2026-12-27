@@ -120,6 +120,7 @@ class Container:
         for directory in (self.directory, self._sockets):
             directory.mkdir(exist_ok=True)
             directory.chmod(0o770)
+        flush_directory(self.directory.parent)
         lock = self.directory / LOCK
         lock.touch()
         lock.chmod(0o660)
@@ -283,6 +284,15 @@ class Running:
 def open_directory(path: Path) -> int:
     """For a path like /proc/self/fd/N/name, because a socket's may have only 107 characters."""
     return os.open(path, os.O_PATH)
+
+
+def flush_directory(path: Path) -> None:
+    """Make sure that a power cut can't undo what was created or removed in it."""
+    descriptor = os.open(path, os.O_RDONLY)
+    try:
+        os.fsync(descriptor)
+    finally:
+        os.close(descriptor)
 
 
 async def remove_files(directory: Path) -> None:

@@ -266,7 +266,9 @@ class Databases:
 
         def forget() -> None:
             shutil.rmtree(sockets, ignore_errors=True)
-            del self._keepers[record.name]
+            # Its name can be used again before this is called.
+            if self._keepers.get(record.name) is keeper:
+                del self._keepers[record.name]
 
         keeper = Keeper(
             record,
