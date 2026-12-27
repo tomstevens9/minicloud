@@ -88,6 +88,7 @@ from mypy_boto3_lambda import LambdaClient
 from mypy_boto3_rds import RDSClient
 from mypy_boto3_s3 import S3Client
 from mypy_boto3_scheduler import EventBridgeSchedulerClient
+from mypy_boto3_ssm import SSMClient
 from playwright.sync_api import Browser, Locator, Page, Response, expect, sync_playwright
 
 HOST = "127.0.0.1"
@@ -263,6 +264,22 @@ class Server:
         """The same as client(), but for RDS."""
         return boto3.client(
             "rds",
+            endpoint_url=self.endpoint_url,
+            region_name=region,
+            aws_access_key_id=access_key_id,
+            aws_secret_access_key=secret_access_key,
+        )
+
+    def ssm(
+        self,
+        *,
+        region: str = REGION,
+        access_key_id: str = ADMIN_ACCESS_KEY_ID,
+        secret_access_key: str = ADMIN_SECRET_ACCESS_KEY,
+    ) -> SSMClient:
+        """The same as client(), but for Parameter Store."""
+        return boto3.client(
+            "ssm",
             endpoint_url=self.endpoint_url,
             region_name=region,
             aws_access_key_id=access_key_id,
@@ -478,6 +495,11 @@ class User:
 
     def rds(self) -> RDSClient:
         return self.server.rds(
+            access_key_id=self.access_key_id, secret_access_key=self.secret_access_key
+        )
+
+    def ssm(self) -> SSMClient:
+        return self.server.ssm(
             access_key_id=self.access_key_id, secret_access_key=self.secret_access_key
         )
 
@@ -942,6 +964,12 @@ def functions(server: Server, function_runtime: None) -> LambdaClient:
 def scheduler(server: Server) -> EventBridgeSchedulerClient:
     """A boto3 client for EventBridge Scheduler, signed in as the admin."""
     return server.scheduler()
+
+
+@pytest.fixture(scope="session")
+def ssm(server: Server) -> SSMClient:
+    """A boto3 client for Parameter Store, signed in as the admin."""
+    return server.ssm()
 
 
 @pytest.fixture(scope="module")

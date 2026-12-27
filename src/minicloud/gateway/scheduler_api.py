@@ -3,9 +3,6 @@
 https://docs.aws.amazon.com/scheduler/latest/APIReference/API_Operations.html
 """
 
-import base64
-import binascii
-import json
 import re
 import uuid
 from collections.abc import Callable, Mapping
@@ -32,11 +29,18 @@ from minicloud.events import (
 from minicloud.functions import FunctionsError, check_name
 from minicloud.gateway.errors import RequestError, SchedulerError
 from minicloud.gateway.json_api import (
-    SIGNATURE_ERRORS,
     SIGNING_HEADERS,
+    invalid,
     json_response,
+    not_implemented,
+    page_token,
+    parse_parameters,
     read_body,
+    read_page_token,
+    refuse_unknown,
+    service_code,
     sha256,
+    text,
 )
 from minicloud.gateway.routing import parse_query
 from minicloud.gateway.signature import SignedRequest, authenticate, is_known
@@ -94,7 +98,7 @@ class _Operation:
 def _create(call: _Call) -> Response:
     settings = _settings(call)
     # boto3 always sends a token. Without one, nothing can be a repetition of this request.
-    token = _text(call.parameters, "ClientToken", uuid.uuid4().hex)
+    token = text(call.parameters, "ClientToken", uuid.uuid4().hex)
     call.schedules.create(call.name, settings, token)
     return json_response({"ScheduleArn": call.schedules.arn(call.name)})
 
@@ -130,18 +134,21 @@ def _list(call: _Call) -> Response:
     size = call.query.get("MaxResults", str(_MAX_PAGE))
     # The length limit avoids converting absurdly long numbers.
     if not re.fullmatch(r"[0-9]{1,3}", size) or not 1 <= int(size) <= _MAX_PAGE:
-        raise _invalid(f"MaxResults must be a whole number from 1 to {_MAX_PAGE}.")
+        raise invalid(f"MaxResults must be a whole number from 1 to {_MAX_PAGE}.")
     prefix = call.query.get("NamePrefix", "")
     if prefix:
         check_schedule_name(prefix)
     state = call.query.get("State")
     if state is not None and state not in _STATES:
-        raise _invalid("State must be ENABLED or DISABLED.")
+        raise invalid("State must be ENABLED or DISABLED.")
     token = call.query.get("NextToken")
+    after = "" if token is None else read_page_token(token)
+    if after is None:
+        raise invalid("NextToken is not valid.")
     page = call.schedules.list_schedules(
         prefix=prefix,
         enabled=None if state is None else _STATES[state],
-        after="" if token is None else _read_page_token(token),
+        after=after,
         limit=int(size),
     )
     result: dict[str, object] = {
@@ -154,7 +161,7 @@ def _list(call: _Call) -> Response:
         ]
     }
     if page.truncated:
-        result["NextToken"] = _page_token(page.entries[-1].name)
+        result["NextToken"] = page_token(page.entries[-1].name)
     return json_response(result)
 
 
@@ -215,12 +222,12 @@ class SchedulerApi:
         operation, name = _choose(request.method, signed.raw_path)
         if operation is None:
             raise SchedulerError("NotImplemented", "This operation is not implemented.")
-        parameters = _parse_parameters(body) if operation.parameters else {}
+        parameters = parse_parameters(body) if operation.parameters else {}
         query = parse_query(signed.query_string)
         if operation is _LIST:
             group = query.get("ScheduleGroup", GROUP)
         elif operation.parameters:
-            group = _text(parameters, "GroupName", GROUP)
+            group = text(parameters, "GroupName", GROUP)
         else:
             group = query.get("groupName", GROUP)
         # They become part of an ARN.
@@ -235,9 +242,9 @@ class SchedulerApi:
             )
         for header in request.headers:
             if header.startswith("x-amz-") and header not in SIGNING_HEADERS:
-                raise _not_implemented(header)
-        _refuse_unknown(query, operation.query)
-        _refuse_unknown(parameters, operation.parameters)
+                raise not_implemented(header)
+        refuse_unknown(query, operation.query)
+        refuse_unknown(parameters, operation.parameters)
         if group != GROUP:
             raise ScheduleNotFound(f"There is no schedule group {group}. The only one is {GROUP}.")
         return operation.handle(
@@ -254,23 +261,6 @@ def _choose(method: str, raw_path: bytes) -> tuple[_Operation | None, str]:
     return (_OPERATIONS.get(method) if prefix == _PATH else None), unquote(name)
 
 
-def _parse_parameters(body: bytes) -> dict[str, Any]:
-    try:
-        parameters = json.loads(body)
-    # The last is for deeply nested documents.
-    except (ValueError, RecursionError):
-        raise _invalid("The body could not be parsed as JSON.") from None
-    if not isinstance(parameters, dict):
-        raise _invalid("The body must be a JSON object.")
-    # A null means the same as leaving it out.
-    return {name: value for name, value in parameters.items() if value is not None}
-
-
-def _refuse_unknown(given: Mapping[str, object], known: frozenset[str]) -> None:
-    for name in sorted(given.keys() - known):
-        raise _not_implemented(name)
-
-
 # Parameters
 
 
@@ -279,16 +269,16 @@ def _settings(call: _Call) -> ScheduleSettings:
     window = _structure(parameters, "FlexibleTimeWindow")
     mode = _choice(window, "Mode", {"OFF": False, "FLEXIBLE": True})
     if mode or window.keys() != {"Mode"}:
-        raise _not_implemented("FlexibleTimeWindow")
+        raise not_implemented("FlexibleTimeWindow")
     target = _structure(parameters, "Target")
-    _refuse_unknown(target, frozenset({"Arn", "RoleArn", "Input"}))
+    refuse_unknown(target, frozenset({"Arn", "RoleArn", "Input"}))
     return ScheduleSettings(
-        expression=_text(parameters, "ScheduleExpression"),
-        time_zone=_text(parameters, "ScheduleExpressionTimezone", "UTC"),
-        function=_function(_text(target, "Arn"), call.region),
-        role=_role(call, _text(target, "RoleArn")),
-        input=_text(target, "Input") if "Input" in target else None,
-        description=_text(parameters, "Description", ""),
+        expression=text(parameters, "ScheduleExpression"),
+        time_zone=text(parameters, "ScheduleExpressionTimezone", "UTC"),
+        function=_function(text(target, "Arn"), call.region),
+        role=_role(call, text(target, "RoleArn")),
+        input=text(target, "Input") if "Input" in target else None,
+        description=text(parameters, "Description", ""),
         enabled=_choice(parameters, "State", _STATES, "ENABLED"),
         delete_when_finished=_choice(
             parameters, "ActionAfterCompletion", {"NONE": False, "DELETE": True}, "NONE"
@@ -300,19 +290,19 @@ def _function(arn: str, region: str) -> str:
     """The name of the function that a target's ARN means."""
     fields = arn.split(":", 5)
     if len(fields) < 6 or fields[0] != "arn" or not fields[5]:
-        raise _invalid("The target's Arn is not valid.")
+        raise invalid("The target's Arn is not valid.")
     if fields[2] != "lambda":
-        raise _not_implemented("A target other than a function")
+        raise not_implemented("A target other than a function")
     prefix = _function_arn(region, "")
     if not arn.startswith(prefix):
-        raise _invalid(f"The Arn of a function must start with {prefix}")
+        raise invalid(f"The Arn of a function must start with {prefix}")
     name, _, qualifier = arn.removeprefix(prefix).partition(":")
     if qualifier:
-        raise _not_implemented("The version or alias of a function")
+        raise not_implemented("The version or alias of a function")
     try:
         check_name(name)
     except FunctionsError as error:
-        raise _invalid(str(error)) from None
+        raise invalid(str(error)) from None
     return name
 
 
@@ -321,7 +311,7 @@ def _role(call: _Call, arn: str) -> str:
     prefix = entity_arn(Kind.ROLE, "")
     name = arn.removeprefix(prefix)
     if not arn.startswith(prefix) or not name:
-        raise _invalid(f"RoleArn must start with {prefix}")
+        raise invalid(f"RoleArn must start with {prefix}")
     # Before looking for it, so that a refusal doesn't reveal whether it exists.
     if not call.identity.is_allowed(call.caller, "iam:PassRole", arn):
         raise SchedulerError(
@@ -330,7 +320,7 @@ def _role(call: _Call, arn: str) -> str:
     try:
         call.identity.get_role_for(Service.SCHEDULER, name)
     except EntityNotFound as error:
-        raise _invalid(str(error)) from None
+        raise invalid(str(error)) from None
     return name
 
 
@@ -341,52 +331,17 @@ def _function_arn(region: str, name: str) -> str:
 def _structure(parameters: _Parameters, name: str) -> dict[str, Any]:
     value = parameters.get(name)
     if not isinstance(value, dict):
-        raise _invalid(f"{name} is required, and must be a structure.")
+        raise invalid(f"{name} is required, and must be a structure.")
     return {key: entry for key, entry in value.items() if entry is not None}
-
-
-def _text(parameters: _Parameters, name: str, default: str | None = None) -> str:
-    value = parameters.get(name, default)
-    if not isinstance(value, str):
-        raise _invalid(f"{name} is required, and must be a string.")
-    try:
-        # JSON can hold halves of characters, which can't be stored.
-        value.encode()
-    except UnicodeEncodeError:
-        raise _invalid(f"{name} is not valid Unicode.") from None
-    return value
 
 
 def _choice(
     parameters: _Parameters, name: str, choices: Mapping[str, bool], default: str | None = None
 ) -> bool:
-    value = _text(parameters, name, default)
+    value = text(parameters, name, default)
     if value not in choices:
-        raise _invalid(f"{name} must be {' or '.join(choices)}.")
+        raise invalid(f"{name} must be {' or '.join(choices)}.")
     return choices[value]
-
-
-def _page_token(name: str) -> str:
-    """Encoded only so that nobody relies on what is in it."""
-    return base64.urlsafe_b64encode(f"after:{name}".encode()).decode()
-
-
-def _read_page_token(token: str) -> str:
-    try:
-        text = base64.b64decode(token, altchars=b"-_", validate=True).decode()
-    except (binascii.Error, ValueError):
-        text = ""
-    if not text.startswith("after:"):
-        raise _invalid("NextToken is not valid.")
-    return text.removeprefix("after:")
-
-
-def _invalid(message: str) -> SchedulerError:
-    return SchedulerError("ValidationException", message)
-
-
-def _not_implemented(name: str) -> SchedulerError:
-    return SchedulerError("NotImplemented", f"{name} is not implemented, or not with this value.")
 
 
 # Responses
@@ -409,9 +364,7 @@ def describe_error(error: Exception) -> RequestError:
     if isinstance(error, SchedulerError):
         return error
     if isinstance(error, RequestError):
-        return SchedulerError(
-            SIGNATURE_ERRORS.get(error.code, "ValidationException"), error.message
-        )
+        return SchedulerError(service_code(error), error.message)
     if isinstance(error, ScheduleError):
         return SchedulerError(_SCHEDULE_ERRORS[type(error)], str(error))
     return SchedulerError(

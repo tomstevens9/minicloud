@@ -34,6 +34,14 @@ class Database:
         with self.transaction():
             pass
 
+    def empty_log(self) -> None:
+        """Remove what was deleted from SQLite's log too, which otherwise keeps it for long.
+
+        If a backup is reading the log for more than a few seconds, this does nothing.
+        """
+        with self._lock:
+            self._connection.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchone()
+
     @contextmanager
     def transaction(self) -> Iterator[sqlite3.Connection]:
         """Everything in the block is stored durably when it ends, or nothing if it raises."""
@@ -73,6 +81,9 @@ def _open(path: Path, steps: Sequence[str]) -> sqlite3.Connection:
         # Flush every transaction to disk before reporting success.
         database.execute("PRAGMA synchronous = FULL")
         database.execute("PRAGMA foreign_keys = ON")
+        # Overwrite what is deleted, because it may be secret, and backups copy unused parts too.
+        # Whether this is the default depends on how SQLite was built.
+        database.execute("PRAGMA secure_delete = ON")
         for number, step in enumerate(steps[version:], version + 1):
             # Closing the connection after an error undoes the transaction.
             database.executescript(

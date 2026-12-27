@@ -281,6 +281,7 @@ Keep settings and secrets in Systems Manager's Parameter Store, so that a task d
 | GetParameters | `Names`, `WithDecryption` |
 | DescribeParameters | `ParameterFilters` (only `Name` with `Equals`), `MaxResults`, `NextToken` |
 | DeleteParameter | `Name` |
+| ListTagsForResource | `ResourceType` (only `Parameter`), `ResourceId`. The list is always empty |
 
 **Done when:** a value survives a restart and a backup. It never appears in a log, an error or the console, nor in GetParameter's answer for a `SecureString` without `WithDecryption`. A user reads only the parameters that their policies allow. With both tools, a second `plan` shows no changes, and changing a value updates the parameter in place.
 
@@ -447,7 +448,9 @@ For databases:
 
 For parameters, images and services:
 
-- A `SecureString` isn't encrypted on the disk, like the secret keys of users. Its `KeyId` in answers is `alias/aws/ssm`, but there is no such key.
+- A `SecureString` isn't encrypted on the disk, like the secret keys of users. Its `KeyId` in answers is `alias/aws/ssm`, but there is no such key. Without `WithDecryption`, its value in answers is a text that says so. AWS returns the encrypted value.
+- Only the newest version of a parameter is kept, and its number can't be used to read it. `StringList`, tags, `KeyId`, policies, other tiers and data types, an `AllowedPattern` and filters other than `Name` with `Equals` return `NotImplemented`, which is not a Systems Manager error in AWS.
+- DescribeParameters leaves out `LastModifiedUser`.
 - The address of a repository is `127.0.0.1:9000/NAME`, or whatever `--host` and `--port` say. In AWS it is on `amazonaws.com`, and uses HTTPS. Docker accepts plain HTTP only from `127.0.0.0/8`. For any other address, it must be told to.
 - `awsvpc` tasks have no network interface, subnets or security groups. AWS requires a `networkConfiguration` for them. Here it is refused, because it would have no effect.
 - A task definition must name its network mode. AWS's default is `bridge`, which doesn't exist here.
@@ -518,7 +521,7 @@ For the same, from the source of version 6.75.0 of the `hashicorp/aws` provider.
 - A missing service is an answer with a failure whose reason is `MISSING`, not an error.
 - After creating a cluster, it waits 10 seconds, and then for the status `ACTIVE`.
 - Every change to a task definition registers a new one and deregisters the old.
-- `aws_ssm_parameter` always sends `AllowedPattern`, which is empty if left out, and `Overwrite`. It reads the value with `WithDecryption`, and then the rest with DescribeParameters.
+- `aws_ssm_parameter` always sends `AllowedPattern`, which is empty if left out, and `Overwrite`. It reads the value with `WithDecryption`, then the rest with DescribeParameters, and then the tags with ListTagsForResource. When it changes a parameter, it sends the description only if that has changed.
 - `aws_ecr_repository` always sends `imageTagMutability`.
 
 ## Decisions made
@@ -608,6 +611,10 @@ For parameters, images and services, before any of it was built:
 - **Rootless Podman here too**, for the same reasons as functions and databases.
 - **Only services that suit it.** Home Assistant, UpSnap and Omada were considered, and stay outside. The [gap analysis](#gap-analysis-running-this-machines-services) says why. Taking them in would mean giving containers the machine's own network, which breaks the isolation that everything else here relies on.
 - **Parameter Store, not Secrets Manager.** ECS accepts both. Parameter Store's API is smaller, and also holds settings that aren't secret.
+- **Errors of parameters where AWS's documentation doesn't name one.** Names that aren't valid get `ValidationException`, also when reading. LocalStack's tests, which are checked against AWS, expect that for `//`. So do values that are empty, too long or have `{{` and `}}`, and a new parameter without a type. This has not been checked against real AWS.
+- **A parameter's type can change** with `Overwrite`, as the user guide says and the provider needs, although `HierarchyTypeMismatchException` in the API reference suggests otherwise. A description that is left out stays.
+- **GetParameters refuses the whole request** if one of the parameters isn't allowed. AWS says only that it checks each of them.
+- **`a` and `/a` are two parameters with one ARN,** because AWS leaves out the `/` there. A policy can't tell them apart, and the ARN finds `a` if both exist.
 - **A registry of our own, not GitHub's.** Otherwise, deploying a program built on this machine needs the internet and an account elsewhere. It is also the part that could most easily be left out: recipe-store is the only service that needs it.
 - **Tailscale stays a sidecar**, as it is today. It gives each service a name and a certificate, so Mini cloud needs neither HTTPS nor a load balancer. Its configuration file is written by the container's command from an environment variable, because there are no bind mounts.
 - **Services stop and start with the server**, like databases. `TimeoutStopSec` must allow for the longest `stopTimeout`.

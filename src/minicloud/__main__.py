@@ -26,7 +26,7 @@ from types import FrameType
 import uvicorn
 from starlette.types import ASGIApp
 
-from minicloud import databases, events, functions, identity, storage
+from minicloud import databases, events, functions, identity, parameters, storage
 from minicloud.backup import BackupError, Snapshot, back_up, is_unfinished, restore
 from minicloud.console import Console
 from minicloud.database import NewerDataDirectory
@@ -38,6 +38,7 @@ from minicloud.gateway import Gateway
 from minicloud.identity import AccessKey, Identity
 from minicloud.logs import configure_logging
 from minicloud.management import Management
+from minicloud.parameters import Parameters
 from minicloud.settings import (
     CopySettings,
     SettingsError,
@@ -113,6 +114,7 @@ def _snapshots(settings: CopySettings) -> dict[str, Snapshot]:
         "storage": of_storage,
         "identity": identity.snapshot,
         "functions": functions.snapshot,
+        "parameters": parameters.snapshot,
         # After storage. See the documentation of events.snapshot.
         "events": of_events,
     }
@@ -183,6 +185,7 @@ def _start(arguments: Sequence[str]) -> None:
             # First, because it makes sure that no other server is using the data directory.
             objects = Storage(settings.data_dir / "storage", settings.min_free)
             users = Identity(admin, settings.data_dir / "identity")
+            values = Parameters(settings.data_dir / "parameters", settings.region)
             instances = Databases(
                 settings.data_dir / "databases",
                 runtime_dir / "databases",
@@ -219,9 +222,9 @@ def _start(arguments: Sequence[str]) -> None:
             _listen_for_functions(runtime_dir / "api"),
         ]
         management_socket = _listen(settings.host, settings.management_port)
-        gateway = Gateway(users, objects, code, queue.schedules, instances, settings.region)
+        gateway = Gateway(users, objects, code, queue.schedules, instances, values, settings.region)
         management = Management(
-            [objects.check, users.check, code.check, queue.check, instances.check],
+            [objects.check, users.check, code.check, queue.check, instances.check, values.check],
             Console(users, objects, code, queue, settings.region),
             DocSite(settings.docs_dir),
         )

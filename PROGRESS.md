@@ -17,15 +17,14 @@ history. Keep this file short: replace what is out of date, don't add a diary.
 | 8. Console and doc site | Done, reviewed and merged into `main` |
 | 9. OpenTofu and Terraform | Done, reviewed and merged into `main` |
 | 10. Databases | Done, reviewed and merged into `main` |
-| 11. Parameters | Specified in `SPEC.md`, not started |
+| 11. Parameters | Done, reviewed and merged into `main` |
 | 12. Image registry | Specified in `SPEC.md`, not started |
 | 13. Services | Specified in `SPEC.md`, not started |
 | 14. Moving recipe-store in | Specified in `SPEC.md`, not started |
 
 ## Next step
 
-Milestone 11, parameters. The acceptance tests of milestone 10 were not reviewed by a human before the
-implementation, so that review is still owed.
+Milestone 12, the image registry. The acceptance tests of milestones 10 and 11 were not reviewed by a human before the implementation, so that review is still owed.
 
 Milestones 11 to 14 let recipe-store run in Mini cloud. "Gap analysis" in `SPEC.md` says why each is
 needed, and why Home Assistant, UpSnap and Omada stay outside.
@@ -69,6 +68,8 @@ needed, and why Home Assistant, UpSnap and Omada stay outside.
   containers from reading the code or using the API.
 - Nothing warns when an off-site backup fails.
 - RDS's errors and defaults have not been checked against real AWS. See "Decisions made" in `SPEC.md`.
+- Parameter Store's errors have not been checked against real AWS. See "Decisions made" in `SPEC.md`.
+- The console doesn't show parameters.
 - Nothing warns when a database is `failed` or `storage-full`. Only the API and the log say so.
 - The console doesn't show databases.
 - What AWS returns from GetFunctionCodeSigningConfig for a function without code signing has not been

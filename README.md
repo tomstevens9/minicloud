@@ -349,6 +349,10 @@ Know these before you rely on functions. "Differences from AWS" in [SPEC.md](SPE
 
 The server also runs PostgreSQL, managed through part of Amazon RDS's API, or with OpenTofu and Terraform. Each database has a container and a port of its own, and any PostgreSQL client can use it. The [guide to databases](docs/databases.md) shows how.
 
+## Parameters
+
+Settings and secrets for programs, such as API keys, can be kept in the server, through part of Parameter Store's API, or with OpenTofu and Terraform. The [guide to parameters](docs/parameters.md) shows how.
+
 ## Console
 
 The console is a few plain web pages, on a port of its own. While the server from the quickstart runs, open <http://127.0.0.1:9001/console/>, and sign in with an access key and its secret: the admin's, or those of a user. You can:
@@ -395,7 +399,7 @@ A newer server upgrades the data directory when it starts. After that, older ser
 
 ## Supported operations
 
-S3, IAM, Lambda, EventBridge Scheduler and RDS are supported so far. Anything not listed here returns an error, and never silently succeeds.
+S3, IAM, Lambda, EventBridge Scheduler, RDS and Parameter Store are supported so far. Anything not listed here returns an error, and never silently succeeds.
 
 ### S3
 
@@ -453,6 +457,16 @@ The only schedule group is `default`.
 | ModifyDBInstance | With `MasterUserPassword`, `DBInstanceClass` and `AllocatedStorage`. The last two need `ApplyImmediately` |
 | DeleteDBInstance | Needs `SkipFinalSnapshot` |
 | StartDBInstance, StopDBInstance, RebootDBInstance | |
+
+### Parameter Store
+
+| Operations | Notes |
+|---|---|
+| PutParameter | For the types `String` and `SecureString`. With `Overwrite` and `Description` |
+| GetParameter, GetParameters | By name or ARN, with `WithDecryption` |
+| DescribeParameters | With pagination, and the filter `Name` with `Equals` |
+| DeleteParameter | |
+| ListTagsForResource | The list is always empty |
 
 ## Cleaning up abandoned uploads
 

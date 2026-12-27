@@ -311,6 +311,13 @@ def test_page_about_something_that_does_not_exist(console: Console, kind: str) -
     expect(console.page.get_by_role("alert")).to_be_visible()
 
 
+def test_no_page_shows_a_parameter(server: Server, console: Console) -> None:
+    server.ssm().put_parameter(Name="/console/key", Value="hidden-5ecret", Type="SecureString")
+    for page in PAGES:
+        console.open(page)
+        assert "5ecret" not in console.page.content()
+
+
 def test_console_is_not_on_the_api_port(server: Server, console: Console) -> None:
     """There, /console is a bucket, so it needs a signature like any other."""
     response = console.page.goto(f"{server.endpoint_url}/console/")

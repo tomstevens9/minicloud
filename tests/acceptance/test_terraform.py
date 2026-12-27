@@ -42,6 +42,7 @@ if TYPE_CHECKING:
 REGION = "eu-west-2"
 GUIDE = Path(__file__).parents[2] / "docs" / "terraform.md"
 DATABASE_GUIDE = GUIDE.with_name("databases.md")
+PARAMETER_GUIDE = GUIDE.with_name("parameters.md")
 ARCHITECTURE = {"x86_64": "amd64", "aarch64": "arm64"}[platform.machine()]
 PROVIDER_VERSION = "6.75.0"
 
@@ -530,6 +531,81 @@ def test_databases(installation: Installation, tool: Tool) -> None:
         client(server, "rds").stop_db_instance(DBInstanceIdentifier="recipes")
         tool.run(server, "destroy", "-auto-approve", *_options(second))
         assert client(server, "rds").describe_db_instances()["DBInstances"] == []
+
+
+# The provider refuses to change a parameter with an insecure_value, as in the guide, to a secret.
+TYPE_CHANGES = """
+resource "aws_ssm_parameter" "changes" {
+  name        = "changes"
+  description = "First"
+  type        = "String"
+  value       = "text"
+}
+"""
+
+
+def test_parameters(installation: Installation, tool: Tool) -> None:
+    """The example in the guide, which the test then changes. The state never has the secret."""
+    examples = re.findall(r"^```hcl\n(.*?)^```", PARAMETER_GUIDE.read_text(), re.M | re.S)
+    [example] = [text for text in examples if "aws_ssm_parameter" in text]
+    configuration = tool.directory / "main.tf"
+    configuration.write_text(SETTINGS + example + TYPE_CHANGES)
+
+    def change(old: str, new: str) -> None:
+        text = configuration.read_text()
+        assert text.count(old) == 1
+        configuration.write_text(text.replace(old, new))
+
+    def value(server: Server, name: str) -> str:
+        got = client(server, "ssm").get_parameter(Name=name, WithDecryption=True)
+        return str(got["Parameter"]["Value"])
+
+    key, language = "/recipe-store/api-key", "/recipe-store/language"
+    first, second = {"api_key": "first-5ecret"}, {"api_key": "second-5ecret"}
+    with ExitStack() as running:
+        server = running.enter_context(installation.run(region=REGION))
+        tool.run(server, "init")
+        assert tool.apply(server, first) == "3 added, 0 changed, 0 destroyed"
+        tool.assert_nothing_to_do(server, first)
+        assert (value(server, key), value(server, language)) == ("first-5ecret", "en")
+
+        running.close()
+        server = running.enter_context(installation.run(region=REGION))
+        tool.assert_nothing_to_do(server, first)
+
+        # Only the values
+        change("value_wo_version = 1", "value_wo_version = 2")
+        change('insecure_value = "en"', 'insecure_value = "fr"')
+        assert tool.apply(server, second) == "0 added, 2 changed, 0 destroyed"
+        tool.assert_nothing_to_do(server, second)
+        assert (value(server, key), value(server, language)) == ("second-5ecret", "fr")
+        got = client(server, "ssm").get_parameter(Name=language)["Parameter"]
+        assert got["Version"] == 2
+
+        # Only the description, and then only what kind of parameter it is
+        change('description = "First"', 'description = "Second"')
+        assert tool.apply(server, second) == "0 added, 1 changed, 0 destroyed"
+        tool.assert_nothing_to_do(server, second)
+        change('type        = "String"', 'type        = "SecureString"')
+        assert tool.apply(server, second) == "0 added, 1 changed, 0 destroyed"
+        tool.assert_nothing_to_do(server, second)
+        [described] = client(server, "ssm").describe_parameters(
+            ParameterFilters=[{"Key": "Name", "Values": ["changes"]}]
+        )["Parameters"]
+        assert (described["Type"], described["Description"]) == ("SecureString", "Second")
+        change('description = "Second"', "")
+        assert tool.apply(server, second) == "0 added, 1 changed, 0 destroyed"
+        tool.assert_nothing_to_do(server, second)
+
+        for path in tool.directory.glob("*.tfstate*"):
+            assert "5ecret" not in path.read_text()
+        assert "5ecret" not in server.log_path.read_text()
+
+        # One that was deleted in the meantime is created again.
+        client(server, "ssm").delete_parameter(Name=key)
+        assert tool.apply(server, second) == "1 added, 0 changed, 0 destroyed"
+        tool.run(server, "destroy", "-auto-approve", *_options(second))
+        assert client(server, "ssm").describe_parameters()["Parameters"] == []
 
 
 def test_only_one_apply_at_a_time(installation: Installation, tool: Tool) -> None:
