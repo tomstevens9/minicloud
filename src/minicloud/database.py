@@ -73,6 +73,9 @@ def _open(path: Path, steps: Sequence[str]) -> sqlite3.Connection:
         # Flush every transaction to disk before reporting success.
         database.execute("PRAGMA synchronous = FULL")
         database.execute("PRAGMA foreign_keys = ON")
+        # Overwrite what is deleted, because it may be secret, and backups copy unused parts too.
+        # Whether this is the default depends on how SQLite was built.
+        database.execute("PRAGMA secure_delete = ON")
         for number, step in enumerate(steps[version:], version + 1):
             # Closing the connection after an error undoes the transaction.
             database.executescript(

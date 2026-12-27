@@ -88,4 +88,4 @@ Tags, `key_id`, `allowed_pattern`, the type `StringList` and the tier `Advanced`
 
 - **Values aren't encrypted on the disk,** like the secret keys of users. Only the server's user can read the data directory. Its [backups](operations.md#backing-up) contain every value too, so encrypt any copies that leave the machine.
 - Values never appear in the log, in errors or in the console.
-- Only the newest value is kept. Changing or deleting a parameter can't be undone, except by restoring a backup.
+- Only the newest value is kept. Changing or deleting a parameter can't be undone, except by restoring a backup. Older backups still have the old value, so replace a secret that has leaked at its source too.
