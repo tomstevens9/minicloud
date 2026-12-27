@@ -30,7 +30,7 @@ MIB = 1024 * 1024
 OLD_IMAGE = "docker.io/pgvector/pgvector:pg17"
 
 # A client in pure Python, because a function's zip file can't have libraries for its machine.
-CLIENT_PACKAGES = ["pg8000", "scramp", "asn1crypto", "dateutil", "six"]
+CLIENT_PACKAGES = ["pg8000", "scramp", "asn1crypto", "dateutil"]
 USES_A_TABLE = """
 import pg8000.native
 
