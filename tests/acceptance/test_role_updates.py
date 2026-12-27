@@ -64,7 +64,7 @@ def test_only_the_trust_policy_changes(server: Server, iam: IAMClient) -> None:
 def test_unsupported_trust_policy_changes_nothing(
     server: Server, iam: IAMClient, document: str
 ) -> None:
-    name = server.create_role()
+    name = server.create_role(trust=LAMBDA)
 
     with pytest.raises(ClientError) as caught:
         iam.update_assume_role_policy(RoleName=name, PolicyDocument=document)

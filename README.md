@@ -1,6 +1,6 @@
 # Mini cloud
 
-AWS-compatible object storage and functions, with users and permissions, that run on one Linux machine. You use it with AWS's own tools, such as `boto3`, pointed at your own server. New objects and schedules can trigger functions, and a small [web console](#console) shows what is there. See [SPEC.md](SPEC.md) for the scope and [PROGRESS.md](PROGRESS.md) for what works today.
+AWS-compatible object storage and functions, with users and permissions, that run on one Linux machine. You use it with AWS's own tools, such as `boto3`, pointed at your own server, or with [OpenTofu and Terraform](docs/terraform.md). New objects and schedules can trigger functions, and a small [web console](#console) shows what is there. See [SPEC.md](SPEC.md) for the scope and [PROGRESS.md](PROGRESS.md) for what works today.
 
 It is still being built, and must not be exposed to the internet. To run it as a service, back it up and upgrade it, follow the [operations guide](docs/operations.md).
 
@@ -338,7 +338,7 @@ Know these before you rely on functions. "Differences from AWS" in [SPEC.md](SPE
 - **Slow imports always fail.** A function's modules must be imported within 10 seconds, and a longer `Timeout` doesn't help. AWS would try again.
 - **At most one CPU, and 256 processes and threads,** whatever the function's memory.
 - **Most logs aren't kept.** Only the last 4 KB of each invocation can be had, for a function's last 50 invocations.
-- **Only `python3.14`, with the code in the request.** There are no layers, versions or asynchronous invocations. To change a setting, delete the function and create it again.
+- **Only `python3.14`, with the code in the request.** There are no layers, versions or asynchronous invocations.
 - **Zip files** can't contain symbolic links, and must be stored or compressed with deflate, as nearly all are.
 - **Stopping the server** gives functions that were invoked about 5 seconds to finish. After that they are stopped, and nothing runs them again. Those running for an event are stopped at once, and run again when the server starts.
 - **Uploads use memory before they are checked.** Someone who knows the ID of an access key, even without its secret, can make the server hold about 70 MB for each connection. This is one more reason not to expose the port to the internet.
@@ -382,7 +382,7 @@ Every page needs the same permissions as the API would, and says which one is mi
 | `--retry-delay` | `60` | Seconds to wait after a function first fails to handle an event. The second wait is twice as long |
 | `MINICLOUD_ADMIN_ACCESS_KEY_ID` | Required | The admin's access key |
 | `MINICLOUD_ADMIN_SECRET_ACCESS_KEY` | Required | The admin's secret |
-| `MINICLOUD_REGION` | `home-1` | The region that clients must use |
+| `MINICLOUD_REGION` | `home-1` | The region that clients must use. [OpenTofu and Terraform](docs/terraform.md#choosing-a-region) need the name of a real one |
 
 The names starting with `MINICLOUD_` are environment variables, which keeps the secret out of the list of processes.
 
@@ -396,8 +396,8 @@ S3, IAM, Lambda and EventBridge Scheduler are supported so far. Anything not lis
 
 | Operations | Notes |
 |---|---|
-| CreateBucket, HeadBucket, ListBuckets, DeleteBucket | |
-| PutObject | With content type, content encoding and user metadata. Up to 5 GiB |
+| CreateBucket, HeadBucket, ListBuckets, DeleteBucket | The only ACL is `private` |
+| PutObject | With content type, content encoding, user metadata and `If-None-Match: *`. The only storage class is `STANDARD`. Up to 5 GiB |
 | GetObject | With a single `Range`, and `If-Match` |
 | HeadObject, DeleteObject, DeleteObjects | |
 | ListObjectsV2, ListObjects | With prefix, delimiter and pagination |
@@ -405,7 +405,7 @@ S3, IAM, Lambda and EventBridge Scheduler are supported so far. Anything not lis
 | PutBucketNotificationConfiguration, GetBucketNotificationConfiguration | Only functions, and only for `s3:ObjectCreated:*`. With prefix and suffix filters. Up to 100 for each bucket |
 | ListMultipartUploads | With prefix and pagination, but not delimiter |
 
-CRC32 is the only additional checksum supported, and it is what `boto3` sends by default. "Differences from AWS" in [SPEC.md](SPEC.md#differences-from-aws) lists where the behaviour is deliberately different.
+CRC32 is supported as an additional checksum, and is what `boto3` sends by default. PutObject also checks a SHA-256. "Differences from AWS" in [SPEC.md](SPEC.md#differences-from-aws) lists where the behaviour is deliberately different.
 
 ### IAM
 
@@ -413,9 +413,10 @@ CRC32 is the only additional checksum supported, and it is what `boto3` sends by
 |---|---|
 | CreateUser, GetUser, ListUsers, DeleteUser | Delete a user's access keys and policies first |
 | CreateAccessKey, ListAccessKeys, DeleteAccessKey | Up to two for each user |
-| CreateRole, GetRole, ListRoles, DeleteRole | Only `lambda.amazonaws.com` and `scheduler.amazonaws.com` can be trusted |
+| CreateRole, GetRole, ListRoles, UpdateAssumeRolePolicy, DeleteRole | Only `lambda.amazonaws.com` and `scheduler.amazonaws.com` can be trusted |
 | PutUserPolicy, GetUserPolicy, ListUserPolicies, DeleteUserPolicy | Up to 2,048 characters in total for each user |
 | PutRolePolicy, GetRolePolicy, ListRolePolicies, DeleteRolePolicy | Up to 10,240 characters in total for each role |
+| ListAttachedRolePolicies, ListInstanceProfilesForRole, ListGroupsForUser | Always empty, because there are no managed policies, instance profiles or groups |
 
 ### Lambda
 
@@ -423,7 +424,9 @@ CRC32 is the only additional checksum supported, and it is what `boto3` sends by
 |---|---|
 | CreateFunction | For `python3.14`, with a zip file of up to 50 MB in the request, and 250 MB unpacked. With `Handler`, `Role`, `Timeout`, `MemorySize` and `Environment` |
 | GetFunction, GetFunctionConfiguration, ListFunctions, DeleteFunction | The code can't be downloaded again |
-| UpdateFunctionCode | To change anything else, delete the function and create it again |
+| UpdateFunctionCode | |
+| UpdateFunctionConfiguration | With `Handler`, `Role`, `Timeout`, `MemorySize` and `Environment`. What is left out stays as it is |
+| ListVersionsByFunction, GetFunctionCodeSigningConfig | There is only `$LATEST`, and no code signing |
 | Invoke | Waits for the result. Up to 6 MB each way |
 
 ### EventBridge Scheduler
@@ -464,4 +467,4 @@ Keys are URL-encoded in the listing because some characters can't appear in an X
 
 ## Development
 
-`make check` runs the formatter, linter, type checker, other static checks and all tests. Some of them need [Podman](https://podman.io/docs/installation) and the internet. GitHub runs it on every pull request. The rules for contributing are in [CLAUDE.md](CLAUDE.md).
+`make check` runs the formatter, linter, type checker, other static checks and all tests. Some of them need [Podman](https://podman.io/docs/installation), `curl` and the internet. GitHub runs it on every pull request. The rules for contributing are in [CLAUDE.md](CLAUDE.md).

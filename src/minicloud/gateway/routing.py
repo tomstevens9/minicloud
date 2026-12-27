@@ -29,22 +29,29 @@ _UNSUPPORTED_HEADERS = frozenset(
     }
 )
 
-_LIST_BUCKETS = Operation("s3:ListAllMyBuckets", buckets.list_buckets)
+_LIST_BUCKETS = Operation("ListBuckets", "s3:ListAllMyBuckets", buckets.list_buckets)
 _BUCKET_OPERATIONS = {
-    "PUT": Operation("s3:CreateBucket", buckets.create_bucket),
-    "HEAD": Operation("s3:ListBucket", buckets.head_bucket),
-    "DELETE": Operation("s3:DeleteBucket", buckets.delete_bucket),
+    "PUT": Operation(
+        "CreateBucket",
+        "s3:CreateBucket",
+        buckets.create_bucket,
+        default_headers={"x-amz-acl": "private"},
+    ),
+    "HEAD": Operation("HeadBucket", "s3:ListBucket", buckets.head_bucket),
+    "DELETE": Operation("DeleteBucket", "s3:DeleteBucket", buckets.delete_bucket),
 }
 _LISTING_PARAMETERS = frozenset({"prefix", "delimiter", "max-keys", "encoding-type"})
 _LIST_OBJECTS = Operation(
-    "s3:ListBucket", listing.list_objects, query=_LISTING_PARAMETERS | {"marker"}
+    "ListObjects", "s3:ListBucket", listing.list_objects, query=_LISTING_PARAMETERS | {"marker"}
 )
 _LIST_OBJECTS_V2 = Operation(
+    "ListObjectsV2",
     "s3:ListBucket",
     listing.list_objects_v2,
     query=_LISTING_PARAMETERS | {"list-type", "continuation-token", "start-after"},
 )
 _DELETE_OBJECTS = Operation(
+    "DeleteObjects",
     "s3:DeleteObject",
     bulk_delete.delete_objects,
     query=frozenset({"delete"}),
@@ -52,6 +59,7 @@ _DELETE_OBJECTS = Operation(
     checks_each_object=True,
 )
 _LIST_UPLOADS = Operation(
+    "ListMultipartUploads",
     "s3:ListBucketMultipartUploads",
     multipart.list_multipart_uploads,
     query=frozenset(
@@ -62,11 +70,13 @@ _BODY_CHECKSUMS = frozenset({"x-amz-checksum-crc32", "x-amz-sdk-checksum-algorit
 # These have a notification parameter.
 _NOTIFICATION_OPERATIONS = {
     "GET": Operation(
+        "GetBucketNotificationConfiguration",
         "s3:GetBucketNotification",
         notifications.get_notifications,
         query=frozenset({"notification"}),
     ),
     "PUT": Operation(
+        "PutBucketNotificationConfiguration",
         "s3:PutBucketNotification",
         notifications.put_notifications,
         query=frozenset({"notification"}),
@@ -75,20 +85,29 @@ _NOTIFICATION_OPERATIONS = {
 }
 _OBJECT_OPERATIONS = {
     "PUT": Operation(
+        "PutObject",
         "s3:PutObject",
         objects.put_object,
-        headers=_BODY_CHECKSUMS,
+        headers=_BODY_CHECKSUMS | {"if-none-match", "x-amz-checksum-sha256"},
+        default_headers={"x-amz-storage-class": "STANDARD"},
         accepts_metadata=True,
     ),
     "GET": Operation(
-        "s3:GetObject", objects.get_object, headers=frozenset({"x-amz-checksum-mode", "if-match"})
+        "GetObject",
+        "s3:GetObject",
+        objects.get_object,
+        headers=frozenset({"x-amz-checksum-mode", "if-match"}),
     ),
     "HEAD": Operation(
-        "s3:GetObject", objects.head_object, headers=frozenset({"x-amz-checksum-mode"})
+        "HeadObject",
+        "s3:GetObject",
+        objects.head_object,
+        headers=frozenset({"x-amz-checksum-mode"}),
     ),
-    "DELETE": Operation("s3:DeleteObject", objects.delete_object),
+    "DELETE": Operation("DeleteObject", "s3:DeleteObject", objects.delete_object),
 }
 _CREATE_UPLOAD = Operation(
+    "CreateMultipartUpload",
     "s3:PutObject",
     multipart.create_multipart_upload,
     query=frozenset({"uploads"}),
@@ -98,20 +117,26 @@ _CREATE_UPLOAD = Operation(
 # These have an uploadId parameter.
 _UPLOAD_OPERATIONS = {
     "PUT": Operation(
+        "UploadPart",
         "s3:PutObject",
         multipart.upload_part,
         query=frozenset({"uploadId", "partNumber"}),
         headers=_BODY_CHECKSUMS,
     ),
     "GET": Operation(
+        "ListParts",
         "s3:ListMultipartUploadParts",
         multipart.list_parts,
         query=frozenset({"uploadId", "max-parts", "part-number-marker"}),
     ),
     "POST": Operation(
-        "s3:PutObject", multipart.complete_multipart_upload, query=frozenset({"uploadId"})
+        "CompleteMultipartUpload",
+        "s3:PutObject",
+        multipart.complete_multipart_upload,
+        query=frozenset({"uploadId"}),
     ),
     "DELETE": Operation(
+        "AbortMultipartUpload",
         "s3:AbortMultipartUpload",
         multipart.abort_multipart_upload,
         query=frozenset({"uploadId"}),
@@ -175,7 +200,9 @@ def choose_operation(method: str, target: Target, query: Mapping[str, str]) -> O
         operation = _OBJECT_OPERATIONS.get(method)
     if operation is None:
         raise S3Error("NotImplemented")
-    unknown = sorted(query.keys() - operation.query)
+    # AWS's SDK for Go adds the name of the operation.
+    known = operation.query | ({"x-id"} if query.get("x-id") == operation.name else set())
+    unknown = sorted(query.keys() - known)
     if unknown:
         raise S3Error("NotImplemented", f"The parameter '{unknown[0]}' is not implemented.")
     return operation
@@ -188,6 +215,10 @@ def check_headers(call: Call, operation: Operation) -> None:
             supported = operation.accepts_metadata
         elif name.startswith("x-amz-"):
             supported = name in _SIGNING_HEADERS | operation.headers
+        if name in operation.default_headers:
+            supported = call.header(name) == operation.default_headers[name]
         if not supported:
-            raise S3Error("NotImplemented", f"The header '{name}' is not implemented.")
-    check_body_headers(call)
+            raise S3Error(
+                "NotImplemented", f"The header '{name}' is not implemented, or not with this value."
+            )
+    check_body_headers(call, operation)

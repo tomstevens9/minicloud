@@ -201,13 +201,16 @@ An unsupported operation or setting returns an error. It never silently succeeds
 - An upload that would leave too little free space on the disk gets a 507 `InsufficientStorage` error. S3 never runs out of space.
 - A bucket can trigger any function in the account without a separate Lambda permission.
 - The configured admin is not an IAM user, and may do everything. IAM requests that leave out `UserName` mean the caller, so from the admin they get a `ValidationError`. AWS answers them for the account's root user.
-- Users and roles have no paths other than `/`, tags, permissions boundaries, descriptions or session durations. Access keys are always active. Asking for any of these returns `NotImplemented`, which is not an IAM error in AWS.
+- Users and roles have no paths other than `/`, tags, permissions boundaries, descriptions or session durations other than the default of an hour. Access keys are always active. Asking for any of these returns `NotImplemented`, which is not an IAM error in AWS.
 - User, role and policy names must be given in the case they were created with. AWS doesn't say whether it finds them in another case.
 - A role can be trusted only by `lambda.amazonaws.com` and `scheduler.amazonaws.com`, because nothing else can use one. Any other trust policy is refused as malformed.
 - Valid policies that use `Condition`, `NotAction`, `NotResource` or a policy variable, such as `${aws:username}`, are refused as malformed.
 - A wildcard in a policy's ARN never matches past a colon, except in the last part of the ARN. AWS says that one at the end of any part can. That would let a key in one bucket be named so that it matches a policy meant for another.
+- PutObject checks a SHA-256 checksum, but GetObject and HeadObject don't return it later, as they do a CRC32. Other operations don't accept one.
+- `If-None-Match` works only for PutObject, and not for CompleteMultipartUpload. When uploads and deletions happen at once, AWS can return a 409 `ConditionalRequestConflict`. We never do, because they are strictly one after the other.
+- What the `hashicorp/aws` provider can't do here, because it needs something that we don't have: any region that isn't one of AWS's, tags, descriptions of roles and functions, managed policies, `force_destroy`, separate resources for settings of a bucket, `aws_lambda_permission`, code for functions in S3, and data sources that use STS.
 - Functions run only on `python3.14`, and their code must be in the request rather than in S3. GetFunction doesn't return a link to download it.
-- Functions have no descriptions, tags, layers, versions, aliases or revision IDs. Asking for any of these, or for UpdateFunctionConfiguration or an asynchronous or dry-run invocation, returns `NotImplemented`, which is not a Lambda error in AWS.
+- Functions have no descriptions, tags, layers, versions, aliases or revision IDs. ListVersionsByFunction lists only `$LATEST`. Asking for any of these, or for an asynchronous or dry-run invocation, returns `NotImplemented`, which is not a Lambda error in AWS.
 - A function gets at most one CPU, whatever its memory. AWS gives more CPU to functions with more memory.
 - A function may have 256 processes and threads. AWS allows 1,024.
 - Files in `/tmp` count towards a function's memory.
@@ -256,7 +259,7 @@ Signature Version 4 needs the original secret key, so access keys can't be store
 ## Decisions made
 
 - **HTTP framework: Starlette on uvicorn.** uvicorn sends `100 Continue` only when the app starts reading the body, so a bad signature can be refused before the upload. Both are small and pure Python, and the ASGI interface lets the server be replaced. Route on `raw_path`, because Starlette's normal path is already decoded.
-- **Region: `home-1`, configurable.** There is only one region, so its name should say where it is. `boto3` accepts any name for S3, IAM and Lambda, but clients must set it. `MINICLOUD_REGION` changes it. Requests signed for another region are rejected. Where AWS treats `us-east-1` specially, follow the other regions: re-creating a bucket you own returns 409 `BucketAlreadyOwnedByYou`.
+- **Region: `home-1`, configurable.** There is only one region, so its name should say where it is. `boto3` accepts any name for S3, IAM and Lambda, but clients must set it. `MINICLOUD_REGION` changes it, which OpenTofu and Terraform need. Requests signed for another region are rejected. Where AWS treats `us-east-1` specially, follow the other regions: re-creating a bucket you own returns 409 `BucketAlreadyOwnedByYou`.
 - **Schema version: SQLite's `user_version`.** It is stored in the database file itself and can be read before touching any table. A database from milestone 1 has the value 0.
 
 - **IAM error codes:** AWS's documentation disagrees with itself. The IAM reference lists `UnrecognizedClientException` and `AccessDeniedException`, while the AWS CLI's documentation shows `InvalidClientTokenId` for an unknown key. We return `InvalidClientTokenId` and `AccessDenied`. For a clock that is wrong, the IAM reference has `RequestExpired` and the user guide describes a failed signature check. We return `SignatureDoesNotMatch`. None of these has been checked against real AWS.

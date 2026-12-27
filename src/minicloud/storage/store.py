@@ -30,6 +30,7 @@ from minicloud.storage.errors import (
     BucketExists,
     BucketNotEmpty,
     BucketNotFound,
+    ObjectExists,
     ObjectNotFound,
     PartNotFound,
     PartsOutOfOrder,
@@ -197,16 +198,23 @@ class Storage:
         properties: ObjectProperties,
         size: int = 0,
         origin: Origin = _UNKNOWN,
+        *,
+        replace: bool = True,
     ) -> Upload:
         """Start writing an object. It doesn't exist until the upload is committed.
 
-        Space is kept for `size` bytes.
+        Space is kept for `size` bytes. Without `replace`, this or committing raises ObjectExists if
+        there is an object with the same key by then.
         """
         check_key(key)
         check_metadata(properties.metadata)
-        self.check_bucket(bucket)
+        with self._database.transaction() as database:
+            _require_bucket(database, bucket)
+            if not replace:
+                # Checked again when committing. This avoids receiving a body for nothing.
+                _require_no_object(database, bucket, key)
         return self._files.create(
-            functools.partial(self._record_object, bucket, key, properties, origin), size
+            functools.partial(self._record_object, bucket, key, properties, origin, replace), size
         )
 
     def open_object(self, bucket: str, key: str) -> tuple[ObjectInfo, ObjectReader]:
@@ -403,11 +411,12 @@ class Storage:
         key: str,
         properties: ObjectProperties,
         origin: Origin,
+        replace: bool,
         file: str,
         size: int,
         digests: Digests,
     ) -> None:
-        """Make a finished upload visible, replacing any object with the same key."""
+        """Make a finished upload visible, replacing any object with the same key if it may."""
         row = (
             key.encode(),
             size,
@@ -421,6 +430,8 @@ class Storage:
         with self._database.transaction() as database:
             # The bucket may have been deleted during the upload.
             _require_bucket(database, bucket)
+            if not replace:
+                _require_no_object(database, bucket, key)
             replaced = _replace_object(database, bucket, row, [(file, size)])
             triggered = _record_event(database, bucket, row, None, origin)
         self._files.remove(replaced)
@@ -466,6 +477,11 @@ def _find_object(database: sqlite3.Connection, bucket: str, key: str) -> tuple[A
         _require_bucket(database, bucket)
         raise ObjectNotFound(key)
     return row
+
+
+def _require_no_object(database: sqlite3.Connection, bucket: str, key: str) -> None:
+    if database.execute(_FIND_OBJECT, (bucket, key.encode())).fetchone():
+        raise ObjectExists(key)
 
 
 def _object_files(database: sqlite3.Connection, bucket: str, key: str) -> list[tuple[str, int]]:

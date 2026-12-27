@@ -17,6 +17,7 @@ from minicloud.storage import (
     DataDirectoryInUse,
     InvalidNotifications,
     Notification,
+    ObjectExists,
     ObjectInfo,
     ObjectProperties,
     Storage,
@@ -221,6 +222,17 @@ def test_bucket_deleted_during_an_upload(storage: Storage, tmp_path: Path) -> No
         upload.commit()
 
     assert stored_files(tmp_path) == []
+
+
+def test_object_created_during_a_conditional_upload(storage: Storage, tmp_path: Path) -> None:
+    with storage.create_upload("bucket", "key", PROPERTIES, replace=False) as upload:
+        upload.write(b"late")
+        put(storage, "key", b"first")
+        with pytest.raises(ObjectExists):
+            upload.commit()
+
+    assert read(storage, "key") == b"first"
+    assert len(list((tmp_path / "objects").iterdir())) == 1
 
 
 def test_files_left_by_a_crash_are_removed_at_startup(tmp_path: Path) -> None:

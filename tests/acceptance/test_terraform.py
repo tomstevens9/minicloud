@@ -92,7 +92,10 @@ EVERYTHING = (
 variable "content" { default = "first" }
 variable "suffix" { default = ".png" }
 variable "action" { default = "s3:GetObject" }
-variable "services" { default = ["lambda.amazonaws.com"] }
+variable "services" {
+  type    = list(string)
+  default = ["lambda.amazonaws.com"]
+}
 variable "code" { default = "first.zip" }
 variable "timeout" { default = 5 }
 variable "greeting" { default = "hello" }
@@ -113,6 +116,13 @@ resource "aws_s3_object" "all" {
   bucket  = aws_s3_bucket.all.id
   key     = "folder/a name.txt"
   content = var.content
+}
+
+# Large enough for the provider to upload it in parts.
+resource "aws_s3_object" "large" {
+  bucket = aws_s3_bucket.all.id
+  key    = "large"
+  source = "large"
 }
 
 resource "aws_s3_bucket_notification" "all" {
@@ -380,16 +390,19 @@ def test_every_resource(installation: Installation, tool: Tool) -> None:
     write_zip(tool.directory / "first.zip", {"main.py": "def handler(event, context): return 1"})
     write_zip(tool.directory / "second.zip", {"main.py": "def handler(event, context): return 2"})
 
+    large = os.urandom(12 * 1024 * 1024)
+    (tool.directory / "large").write_bytes(large)
+
     with ExitStack() as running:
         server = running.enter_context(installation.run(region=REGION))
         tool.run(server, "init")
-        assert tool.apply(server) == "11 added, 0 changed, 0 destroyed"
+        assert tool.apply(server) == "12 added, 0 changed, 0 destroyed"
         tool.assert_nothing_to_do(server)
         functions, iam = client(server, "lambda"), client(server, "iam")
         before = functions.get_function_configuration(FunctionName="everything")
         role = iam.get_role(RoleName="everything")["Role"]
 
-        # All but the bucket, the user, its key and the scheduler's role.
+        # All but the bucket, the large object, the user, its key and the scheduler's role.
         assert tool.apply(server, CHANGES) == "0 added, 7 changed, 0 destroyed"
         # On another port, which the state must not depend on.
         running.close()
@@ -408,6 +421,7 @@ def test_every_resource(installation: Installation, tool: Tool) -> None:
         assert len(statement["Principal"]["Service"]) == 2
         got = s3.get_object(Bucket="everything", Key="folder/a name.txt")
         assert got["Body"].read() == b"second"
+        assert s3.get_object(Bucket="everything", Key="large")["Body"].read() == large
         schedule = scheduler.get_schedule(Name="everything")
         assert schedule["ScheduleExpression"] == "rate(2 days)"
 

@@ -6,7 +6,7 @@ import hashlib
 import re
 import zlib
 from collections.abc import Awaitable, Callable, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from urllib.parse import quote
 
 from starlette.concurrency import run_in_threadpool
@@ -100,6 +100,9 @@ class Call:
         crc32 = self.header("x-amz-checksum-crc32")
         if crc32 is not None and crc32 != received.crc32:
             raise S3Error("BadDigest", "The CRC32 you specified did not match what we received.")
+        checksum = self.header("x-amz-checksum-sha256")
+        if checksum is not None and checksum != encode_sha256(received):
+            raise S3Error("BadDigest", "The SHA256 you specified did not match what we received.")
         md5 = self.header("content-md5")
         if md5 is not None and _decode_md5(md5) != received.md5:
             raise S3Error(
@@ -109,6 +112,8 @@ class Call:
 
 @dataclass(frozen=True)
 class Operation:
+    name: str
+    """What AWS calls it."""
     action: str
     """What identity is asked about, such as s3:GetObject."""
     handle: Callable[[Call], Awaitable[Response]]
@@ -116,9 +121,16 @@ class Operation:
     """Query parameters it understands. Any other is refused."""
     headers: frozenset[str] = frozenset()
     """Headers it understands, of those that are otherwise refused."""
+    default_headers: Mapping[str, str] = field(default_factory=dict)
+    """Headers that may only have this value, which asks for what happens anyway."""
     accepts_metadata: bool = False
     checks_each_object: bool = False
     """The objects are named in the body, so the operation must ask about each one itself."""
+
+
+def encode_sha256(digests: Digests) -> str:
+    """In Base64, as in the header for it."""
+    return base64.b64encode(bytes.fromhex(digests.sha256)).decode()
 
 
 def arn(bucket: str, key: str = "") -> str:
@@ -126,7 +138,7 @@ def arn(bucket: str, key: str = "") -> str:
     return f"arn:aws:s3:::{path or '*'}"
 
 
-def check_body_headers(call: Call) -> None:
+def check_body_headers(call: Call, operation: Operation) -> None:
     """Refuse checksums and encodings that would otherwise be ignored, before reading the body."""
     sha256 = call.header("x-amz-content-sha256")
     if sha256 is None:
@@ -140,10 +152,11 @@ def check_body_headers(call: Call) -> None:
 
     algorithm = call.header("x-amz-sdk-checksum-algorithm")
     if algorithm is not None:
-        if algorithm.upper() != "CRC32":
-            raise S3Error("NotImplemented", "The only checksum algorithm implemented is CRC32.")
-        if call.header("x-amz-checksum-crc32") is None:
-            raise S3Error("InvalidRequest", "The x-amz-checksum-crc32 header is missing.")
+        name = f"x-amz-checksum-{algorithm.lower()}"
+        if name not in operation.headers:
+            raise S3Error("NotImplemented", f"The checksum {algorithm!a} is not implemented here.")
+        if call.header(name) is None:
+            raise S3Error("InvalidRequest", f"The {name} header is missing.")
     md5 = call.header("content-md5")
     if md5 is not None:
         _decode_md5(md5)

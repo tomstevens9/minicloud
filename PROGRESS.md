@@ -15,11 +15,12 @@ history. Keep this file short: replace what is out of date, don't add a diary.
 | 6. Events | Done, reviewed and merged into `main` |
 | 7. Schedules | Done, reviewed and merged into `main` |
 | 8. Console and doc site | Done, reviewed and merged into `main` |
-| 9. OpenTofu and Terraform | In progress |
+| 9. OpenTofu and Terraform | Implemented on `claude/affectionate-babbage-hwro9f`, waiting for review |
 
 ## Next step
 
-v1 is complete. Implement milestone 9. Its acceptance tests are written.
+v1 is complete. Review and merge milestone 9, including its acceptance tests, which were not reviewed
+before the implementation. What comes after it hasn't been decided.
 
 ## Known gaps
 
@@ -59,9 +60,13 @@ v1 is complete. Implement milestone 9. Its acceptance tests are written.
 - Functions have only been tried on Ubuntu 26.04 and Debian 13. SELinux, as on Fedora, may stop
   containers from reading the code or using the API.
 - Nothing warns when an off-site backup fails.
+- What AWS returns from GetFunctionCodeSigningConfig for a function without code signing has not been
+  checked. We return only the function's name, which the `hashicorp/aws` provider accepts.
 
 ## Working on this machine
 
+- The first run of `test_terraform.py` downloads about 250 MB and keeps it in
+  `~/.cache`. Its tests take about four minutes.
 - The tests in `test_installation.py`, `test_function*.py` and `test_console*.py` need Podman, and the
   internet at least once. Those of the console run Chromium in a container of about 1 GB, which the
   first run builds in about a minute.

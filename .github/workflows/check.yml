@@ -53,11 +53,12 @@ jobs:
       fail-fast: false
       matrix:
         # The acceptance tests take too long for one job. The first of theirs has every file that
-        # the second doesn't.
+        # the others don't.
         suite:
           - { name: unit, tests: tests/unit }
-          - { name: acceptance, tests: "tests/acceptance --ignore-glob=*/test_console*" }
+          - { name: acceptance, tests: "tests/acceptance --ignore-glob=*/test_console* --ignore-glob=*/test_terraform*" }
           - { name: console, tests: "tests/acceptance/test_console*.py" }
+          - { name: terraform, tests: tests/acceptance/test_terraform.py }
         # The oldest version we support, and the newest.
         python: ["3.12", "3.14"]
     env:
