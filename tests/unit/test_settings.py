@@ -22,7 +22,7 @@ def test_admin_key_is_required(name: str) -> None:
         load_settings(["--data-dir", "data"], ENVIRONMENT | {name: ""})
 
 
-@pytest.mark.parametrize("option", ["--max-functions", "--retry-delay"])
+@pytest.mark.parametrize("option", ["--max-functions", "--retry-delay", "--unused-layer-delay"])
 def test_limits_must_be_positive(option: str) -> None:
     with pytest.raises(SettingsError, match=option):
         load_settings(["--data-dir", "data", option, "0"], ENVIRONMENT)

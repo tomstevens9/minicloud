@@ -8,6 +8,7 @@ from pathlib import Path
 
 DEFAULT_REGION = "home-1"
 _MAX_RETRY_DELAY = 24 * 60 * 60
+_MAX_LAYER_DELAY = 24 * 60 * 60
 
 
 class SettingsError(Exception):
@@ -28,6 +29,8 @@ class Settings:
     """In MiB, for all running databases together."""
     retry_delay: int
     """In seconds, after the first failed attempt to deliver an event."""
+    unused_layer_delay: int
+    """In seconds, from the last push to a repository until layers that no image uses go."""
     region: str
     docs_dir: Path | None
     """Where the doc site is, if it has been built."""
@@ -131,6 +134,13 @@ def load_settings(arguments: Sequence[str], environment: Mapping[str, str]) -> S
         help="seconds to wait after a function fails to handle an event. The next wait is twice "
         "as long, and the third failure is the last",
     )
+    parser.add_argument(
+        "--unused-layer-delay",
+        type=int,
+        default=3600,
+        help="seconds after the last push to a repository until layers that no image uses are "
+        "removed. A push that pauses for longer may fail, and must then be repeated",
+    )
     options = parser.parse_args(arguments)
     min_free = _min_free(options)
     if options.max_functions < 1:
@@ -139,6 +149,8 @@ def load_settings(arguments: Sequence[str], environment: Mapping[str, str]) -> S
         raise SettingsError("--max-database-memory can't be negative")
     if not 1 <= options.retry_delay <= _MAX_RETRY_DELAY:
         raise SettingsError(f"--retry-delay must be from 1 to {_MAX_RETRY_DELAY}")
+    if not 1 <= options.unused_layer_delay <= _MAX_LAYER_DELAY:
+        raise SettingsError(f"--unused-layer-delay must be from 1 to {_MAX_LAYER_DELAY}")
 
     region = environment.get("MINICLOUD_REGION", DEFAULT_REGION)
     # boto3 accepts only regions that could be part of a host name.
@@ -156,6 +168,7 @@ def load_settings(arguments: Sequence[str], environment: Mapping[str, str]) -> S
         max_functions=options.max_functions,
         max_database_memory=options.max_database_memory,
         retry_delay=options.retry_delay,
+        unused_layer_delay=options.unused_layer_delay,
         region=region,
         docs_dir=options.docs_dir,
         admin_access_key_id=_required(environment, "MINICLOUD_ADMIN_ACCESS_KEY_ID"),

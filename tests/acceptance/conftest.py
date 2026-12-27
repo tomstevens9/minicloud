@@ -5,7 +5,7 @@ the implementation has to provide:
 
     python -m minicloud --data-dir DIR --port PORT --management-port PORT [--min-free-mib MIB]
         [--max-functions COUNT] [--retry-delay SECONDS] [--docs-dir DIR]
-        [--max-database-memory MIB]
+        [--max-database-memory MIB] [--unused-layer-delay SECONDS]
 
 The admin key comes from MINICLOUD_ADMIN_ACCESS_KEY_ID and MINICLOUD_ADMIN_SECRET_ACCESS_KEY.
 Environment variables keep the secret out of the process list. MINICLOUD_REGION optionally
@@ -83,6 +83,7 @@ import boto3
 import psycopg
 import pytest
 from botocore.exceptions import ClientError
+from mypy_boto3_ecr import ECRClient
 from mypy_boto3_iam import IAMClient
 from mypy_boto3_lambda import LambdaClient
 from mypy_boto3_rds import RDSClient
@@ -285,6 +286,28 @@ class Server:
             aws_access_key_id=access_key_id,
             aws_secret_access_key=secret_access_key,
         )
+
+    def ecr(
+        self,
+        *,
+        region: str = REGION,
+        access_key_id: str = ADMIN_ACCESS_KEY_ID,
+        secret_access_key: str = ADMIN_SECRET_ACCESS_KEY,
+    ) -> ECRClient:
+        """The same as client(), but for the image registry."""
+        return boto3.client(
+            "ecr",
+            endpoint_url=self.endpoint_url,
+            region_name=region,
+            aws_access_key_id=access_key_id,
+            aws_secret_access_key=secret_access_key,
+        )
+
+    def create_repository(self) -> str:
+        """The name of a new, empty repository."""
+        name = f"test/{uuid.uuid4().hex}"
+        self.ecr().create_repository(repositoryName=name)
+        return name
 
     def create_database(self, *, wait: bool = True, **settings: Any) -> Database:
         """A new PostgreSQL instance on a free port, which is available unless told not to wait.
@@ -500,6 +523,11 @@ class User:
 
     def ssm(self) -> SSMClient:
         return self.server.ssm(
+            access_key_id=self.access_key_id, secret_access_key=self.secret_access_key
+        )
+
+    def ecr(self) -> ECRClient:
+        return self.server.ecr(
             access_key_id=self.access_key_id, secret_access_key=self.secret_access_key
         )
 
@@ -769,6 +797,7 @@ class Installation:
         retry_delay: int | None = None,
         docs_dir: Path | None = None,
         max_database_memory: int | None = None,
+        unused_layer_delay: int | None = None,
     ) -> AbstractContextManager[Server]:
         """Start a server on this data directory, and stop it when the block ends.
 
@@ -776,6 +805,7 @@ class Installation:
         to `max_functions` functions at once. The second attempt to deliver an event comes
         `retry_delay` seconds after the first fails, and the third after twice as long again. The
         doc site is in `docs_dir`. Running databases may have `max_database_memory` MiB in total.
+        Layers that no image uses are removed `unused_layer_delay` seconds after the last push.
         """
         settings = {} if region is None else {"MINICLOUD_REGION": region}
         options = {
@@ -784,6 +814,7 @@ class Installation:
             "--retry-delay": retry_delay,
             "--docs-dir": docs_dir,
             "--max-database-memory": max_database_memory,
+            "--unused-layer-delay": unused_layer_delay,
         }
         arguments = []
         for name, value in options.items():
@@ -970,6 +1001,18 @@ def scheduler(server: Server) -> EventBridgeSchedulerClient:
 def ssm(server: Server) -> SSMClient:
     """A boto3 client for Parameter Store, signed in as the admin."""
     return server.ssm()
+
+
+@pytest.fixture(scope="session")
+def ecr(server: Server) -> ECRClient:
+    """A boto3 client for the image registry, signed in as the admin."""
+    return server.ecr()
+
+
+@pytest.fixture
+def repository(server: Server) -> str:
+    """The name of a new, empty repository."""
+    return server.create_repository()
 
 
 @pytest.fixture(scope="module")

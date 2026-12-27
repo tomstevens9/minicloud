@@ -29,11 +29,13 @@ from dataclasses import dataclass
 from pathlib import Path
 from types import MappingProxyType
 from typing import TYPE_CHECKING, Any
+from urllib.parse import urlsplit
 
 import boto3
 import psycopg
 import pytest
 from botocore.exceptions import ClientError
+from image_client import ImageClient, new_image
 
 if TYPE_CHECKING:
     from conftest import Installation, Server
@@ -43,6 +45,7 @@ REGION = "eu-west-2"
 GUIDE = Path(__file__).parents[2] / "docs" / "terraform.md"
 DATABASE_GUIDE = GUIDE.with_name("databases.md")
 PARAMETER_GUIDE = GUIDE.with_name("parameters.md")
+IMAGE_GUIDE = GUIDE.with_name("images.md")
 ARCHITECTURE = {"x86_64": "amd64", "aarch64": "arm64"}[platform.machine()]
 PROVIDER_VERSION = "6.75.0"
 
@@ -606,6 +609,49 @@ def test_parameters(installation: Installation, tool: Tool) -> None:
         assert tool.apply(server, second) == "1 added, 0 changed, 0 destroyed"
         tool.run(server, "destroy", "-auto-approve", *_options(second))
         assert client(server, "ssm").describe_parameters()["Parameters"] == []
+
+
+# With the only values that these settings can have.
+STRICT_REPOSITORY = """
+resource "aws_ecr_repository" "strict" {
+  name                 = "strict"
+  image_tag_mutability = "MUTABLE"
+  image_scanning_configuration {
+    scan_on_push = false
+  }
+}
+
+output "strict_url" { value = aws_ecr_repository.strict.repository_url }
+"""
+
+
+def test_images(installation: Installation, tool: Tool) -> None:
+    """The example in the guide, and a repository that isn't deleted while it has images."""
+    examples = re.findall(r"^```hcl\n(.*?)^```", IMAGE_GUIDE.read_text(), re.M | re.S)
+    [example] = [text for text in examples if "aws_ecr_repository" in text]
+    configuration = tool.directory / "main.tf"
+    configuration.write_text(SETTINGS + example + STRICT_REPOSITORY)
+    with ExitStack() as running:
+        server = running.enter_context(installation.run(region=REGION))
+        tool.run(server, "init")
+        assert tool.apply(server) == "2 added, 0 changed, 0 destroyed"
+        tool.assert_nothing_to_do(server)
+        address = urlsplit(server.endpoint_url).netloc
+        assert tool.run(server, "output", "-raw", "strict_url") == f"{address}/strict"
+
+        ecr = client(server, "ecr")
+        images = ImageClient.sign_in(ecr)
+        for repository in ("recipe-store", "strict"):
+            images.push(repository, new_image(), "latest")
+        tool.assert_nothing_to_do(server)
+
+        tool.run(server, "destroy", "-auto-approve", status=1)
+        assert [
+            found["repositoryName"] for found in ecr.describe_repositories()["repositories"]
+        ] == ["strict"]
+        ecr.batch_delete_image(repositoryName="strict", imageIds=[{"imageTag": "latest"}])
+        tool.run(server, "destroy", "-auto-approve")
+        assert ecr.describe_repositories()["repositories"] == []
 
 
 def test_only_one_apply_at_a_time(installation: Installation, tool: Tool) -> None:

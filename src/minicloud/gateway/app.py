@@ -16,15 +16,17 @@ from starlette.types import Receive, Scope, Send
 from minicloud.databases import Databases, DatabasesError, DatabasesUnavailable
 from minicloud.events import ScheduleError, Schedules
 from minicloud.functions import Functions, FunctionsError, FunctionsUnavailable
-from minicloud.gateway import iam, lambda_api, rds, scheduler_api, ssm
+from minicloud.gateway import ecr, iam, lambda_api, rds, registry_api, scheduler_api, ssm
 from minicloud.gateway.call import Call, arn
 from minicloud.gateway.errors import RequestError, S3Error
 from minicloud.gateway.json_api import json_error
 from minicloud.gateway.routing import check_headers, choose_operation, parse_query, parse_target
 from minicloud.gateway.signature import SignedRequest, authenticate, signed_service
+from minicloud.gateway.target_api import error_response
 from minicloud.gateway.xml import render
 from minicloud.identity import Identity, IdentityError
 from minicloud.parameters import Parameters, ParametersError
+from minicloud.registry import Registry, RegistryError
 from minicloud.request_body import TrackedReceive, finish_body
 from minicloud.storage import (
     BucketExists,
@@ -68,6 +70,10 @@ _STORAGE_ERRORS: dict[type[StorageError], str] = {
 _log = logging.getLogger("minicloud.requests")
 
 
+# Stands for Docker's protocol where the others have the name of a service. None can be called this.
+_REGISTRY = "/v2/"
+
+
 class Gateway:
     def __init__(
         self,
@@ -77,12 +83,14 @@ class Gateway:
         schedules: Schedules,
         databases: Databases,
         parameters: Parameters,
+        registry: Registry,
         region: str,
     ) -> None:
         self._identity = identity
         self._lambda = lambda_api.LambdaApi(identity, functions, region)
         self._scheduler = scheduler_api.SchedulerApi(identity, schedules, region)
-        self._ssm = ssm.SsmApi(identity, parameters, region)
+        self._parameters = parameters
+        self._registry = registry
         self._databases = databases
         self._storage = storage
         self._functions = functions
@@ -125,6 +133,9 @@ class Gateway:
         service = None
         refusal: Exception
         try:
+            if registry_api.is_registry_path(signed.raw_path):
+                service = _REGISTRY
+                return await registry_api.respond(request, self._identity, self._registry)
             try:
                 service = signed_service(signed)
             except S3Error:
@@ -143,7 +154,13 @@ class Gateway:
             if service == "scheduler":
                 return await self._scheduler.respond(request, signed)
             if service == "ssm":
-                return await self._ssm.respond(request, signed)
+                return await ssm.SERVICE.respond(
+                    request, signed, self._identity, self._parameters, self._region
+                )
+            if service == "ecr":
+                return await ecr.SERVICE.respond(
+                    request, signed, self._identity, self._registry, self._region
+                )
             return await self._respond_as_s3(request, signed, service, request_id)
         except (FunctionsUnavailable, DatabasesUnavailable) as error:
             # The client can't do anything about this, so the reason is for the log.
@@ -157,6 +174,7 @@ class Gateway:
             ScheduleError,
             DatabasesError,
             ParametersError,
+            RegistryError,
         ) as error:
             refusal = error
         except ClientDisconnect:
@@ -172,10 +190,14 @@ class Gateway:
             described = scheduler_api.describe_error(refusal)
             entry["error"] = described.code
             return json_error(described)
-        if service == "ssm":
-            described = ssm.describe_error(refusal)
+        if service in ("ssm", "ecr"):
+            described = (ssm if service == "ssm" else ecr).describe_error(refusal)
             entry["error"] = described.code
-            return ssm.error_response(described)
+            return error_response(described)
+        if service == _REGISTRY:
+            described = registry_api.describe_error(refusal)
+            entry["error"] = described.code
+            return registry_api.error_response(described)
         if service == "iam":
             described = iam.describe_error(refusal)
             body = iam.render_error(described, request_id)

@@ -1,4 +1,4 @@
-"""The errors that S3, IAM, Lambda, Scheduler, RDS and Systems Manager report.
+"""The errors that S3, IAM, Lambda, Scheduler, RDS, Systems Manager and ECR report.
 
 https://docs.aws.amazon.com/AmazonS3/latest/API/API_Error.html
 https://docs.aws.amazon.com/IAM/latest/APIReference/CommonErrors.html
@@ -6,6 +6,7 @@ https://docs.aws.amazon.com/lambda/latest/api/CommonErrors.html
 https://docs.aws.amazon.com/scheduler/latest/APIReference/CommonErrors.html
 https://docs.aws.amazon.com/AmazonRDS/latest/APIReference/CommonErrors.html
 https://docs.aws.amazon.com/systems-manager/latest/APIReference/CommonErrors.html
+https://docs.aws.amazon.com/AmazonECR/latest/APIReference/CommonErrors.html
 """
 
 from collections.abc import Mapping
@@ -184,6 +185,23 @@ _SSM_ERRORS = {
 }
 
 
+_ECR_ERRORS = {
+    "AccessDeniedException": 403,
+    "ImageNotFoundException": 400,
+    "InvalidParameterException": 400,
+    # Not in AWS's list. It is what Lambda says.
+    "InvalidSignatureException": 403,
+    # Not one of AWS's. It is what S3 calls the same thing.
+    "NotImplemented": 501,
+    "RepositoryAlreadyExistsException": 400,
+    "RepositoryNotEmptyException": 400,
+    "RepositoryNotFoundException": 400,
+    "RequestEntityTooLargeException": 413,
+    "ServerException": 500,
+    "UnrecognizedClientException": 403,
+}
+
+
 class RequestError(Exception):
     """A refusal that is reported to the client."""
 
@@ -228,3 +246,8 @@ class RDSError(RequestError):
 class SSMError(RequestError):
     def __init__(self, code: str, message: str) -> None:
         super().__init__(code, _SSM_ERRORS[code], message)
+
+
+class ECRError(RequestError):
+    def __init__(self, code: str, message: str) -> None:
+        super().__init__(code, _ECR_ERRORS[code], message)

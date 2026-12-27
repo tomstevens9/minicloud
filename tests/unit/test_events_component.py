@@ -27,6 +27,7 @@ from minicloud.events.queue import NewEvent, Queue, QueuedEvent
 from minicloud.functions import Functions, FunctionsUnavailable, Outcome
 from minicloud.identity import AccessKey, Identity
 from minicloud.parameters import Parameters
+from minicloud.registry import Registry
 from minicloud.storage import (
     Notification,
     ObjectCreated,
@@ -436,6 +437,7 @@ def test_backup_has_exactly_the_events_of_the_objects_in_it(
     # A backup expects every component to have been used.
     Databases(setup.directory / "databases", tmp_path / "sockets", "home-1").close()
     Parameters(setup.directory / "parameters", "home-1").close()
+    Registry(setup.directory / "registry", "home-1", "127.0.0.1:9000").close()
     setup.put("early")
     copied = 0
 

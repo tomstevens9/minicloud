@@ -18,13 +18,15 @@ history. Keep this file short: replace what is out of date, don't add a diary.
 | 9. OpenTofu and Terraform | Done, reviewed and merged into `main` |
 | 10. Databases | Done, reviewed and merged into `main` |
 | 11. Parameters | Done, reviewed and merged into `main` |
-| 12. Image registry | Specified in `SPEC.md`, not started |
+| 12. Image registry | Done, reviewed and merged into `main` |
 | 13. Services | Specified in `SPEC.md`, not started |
 | 14. Moving recipe-store in | Specified in `SPEC.md`, not started |
 
 ## Next step
 
-Milestone 12, the image registry. The acceptance tests of milestones 10 and 11 were not reviewed by a human before the implementation, so that review is still owed.
+Milestone 13, services. The acceptance tests of milestones 10 and 11 were not reviewed by a human before
+the implementation, so that review is still owed. Those of milestone 12 were approved on 27 December
+2026, after the implementation.
 
 Milestones 11 to 14 let recipe-store run in Mini cloud. "Gap analysis" in `SPEC.md` says why each is
 needed, and why Home Assistant, UpSnap and Omada stay outside.
@@ -69,7 +71,9 @@ needed, and why Home Assistant, UpSnap and Omada stay outside.
 - Nothing warns when an off-site backup fails.
 - RDS's errors and defaults have not been checked against real AWS. See "Decisions made" in `SPEC.md`.
 - Parameter Store's errors have not been checked against real AWS. See "Decisions made" in `SPEC.md`.
-- The console doesn't show parameters.
+- The console doesn't show parameters or images.
+- ECR's errors have not been checked against real AWS. See "Decisions made" in `SPEC.md`.
+- Nothing deletes old images by itself. [The guide](docs/images.md) has a script for it.
 - Nothing warns when a database is `failed` or `storage-full`. Only the API and the log say so.
 - The console doesn't show databases.
 - What AWS returns from GetFunctionCodeSigningConfig for a function without code signing has not been
@@ -89,10 +93,13 @@ been fixed. What the server itself lacks belongs in "Known gaps".
   them finish. A bug hid in that difference during milestone 10, and nearly all tests use SIGTERM.
 - **The `review-branch` skill compares with `main`,** but the local `main` isn't updated when a pull
   request is merged. The diff then has older changes in it. `origin/main` would be right.
-- **`test_database_installation.py` failed once in CI** (27 December 2026): a new database accepted no
-  clients for a minute. The cause isn't known. A slow disk is likely, because creating a database then
-  waited for everything on the machine to be written, which it no longer does. If it happens again,
-  the test now shows the server's log.
+- **The installed service sometimes can't run functions or databases** in `test_function_installation.py`
+  and `test_database_installation.py`. On 27 December 2026, crun reported `opening file memory.max for
+  writing: No such file or directory`, for as long as the service ran. So its control group had no memory
+  controller. It has happened only while two of these test machines ran at once, and the cause isn't
+  known. A failure in CI on the same day looked the same, but the log wasn't kept.
+- **`test_databases.py::test_invalid_settings` can fail** if a database from the test before it is still
+  being deleted, because it compares the lists before and after.
 
 ## Working on this machine
 

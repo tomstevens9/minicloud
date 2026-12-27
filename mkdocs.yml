@@ -13,6 +13,7 @@ nav:
   - Operating: docs/operations.md
   - Databases: docs/databases.md
   - Parameters: docs/parameters.md
+  - Images: docs/images.md
   - OpenTofu and Terraform: docs/terraform.md
   - Project:
       - Specification: SPEC.md

@@ -13,7 +13,7 @@ dependencies = [
 [dependency-groups]
 dev = [
     "boto3",
-    "boto3-stubs[iam,lambda,rds,s3,scheduler,ssm]",
+    "boto3-stubs[ecr,iam,lambda,rds,s3,scheduler,ssm]",
     "mypy",
     # For functions in the tests, because it is pure Python.
     "pg8000",
@@ -66,5 +66,7 @@ ignore_names = [
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+# For helpers that several acceptance tests import.
+pythonpath = ["tests/acceptance"]
 addopts = "-q --tb=short --strict-markers --import-mode=importlib"
 timeout = 60

@@ -120,6 +120,9 @@ wheels = [
 ]
 
 [package.optional-dependencies]
+ecr = [
+    { name = "mypy-boto3-ecr" },
+]
 iam = [
     { name = "mypy-boto3-iam" },
 ]
@@ -556,7 +559,7 @@ dependencies = [
 [package.dev-dependencies]
 dev = [
     { name = "boto3" },
-    { name = "boto3-stubs", extra = ["iam", "lambda", "rds", "s3", "scheduler", "ssm"] },
+    { name = "boto3-stubs", extra = ["ecr", "iam", "lambda", "rds", "s3", "scheduler", "ssm"] },
     { name = "mypy" },
     { name = "pg8000" },
     { name = "playwright" },
@@ -582,7 +585,7 @@ requires-dist = [
 [package.metadata.requires-dev]
 dev = [
     { name = "boto3" },
-    { name = "boto3-stubs", extras = ["iam", "lambda", "rds", "s3", "scheduler", "ssm"] },
+    { name = "boto3-stubs", extras = ["ecr", "iam", "lambda", "rds", "s3", "scheduler", "ssm"] },
     { name = "mypy" },
     { name = "pg8000" },
     { name = "playwright", specifier = ">=1.66.1" },
@@ -685,6 +688,15 @@ wheels = [
     { url = "https://files.pythonhosted.org/packages/d2/15/edc705abea3c9b05ce98c4011d3d39b602405a38268d33d5f28894bac048/mypy-2.5.0-cp315-cp315t-win_amd64.whl", hash = "sha256:dd11b74009db64d76ac707c0b1bfebfebb563e37fc82d9755e8fa3dad81c1a5e", size = 12832742, upload-time = "2026-12-16T15:49:10.715Z" },
     { url = "https://files.pythonhosted.org/packages/c6/13/bf334986fd839fea249e3d568b348fd34329208f03cafbea3fae05f80cca/mypy-2.5.0-cp315-cp315t-win_arm64.whl", hash = "sha256:f7ec6245a9ee03908fd4d90a2d497dc28c40ba21cbe8f5051aacc8c8aafd3f74", size = 12277458, upload-time = "2026-12-16T15:47:38.415Z" },
     { url = "https://files.pythonhosted.org/packages/79/b1/44f17d6e9179050c0d64c49849dc275a4d932ad6a5ff64c51f5f867bea94/mypy-2.5.0-py3-none-any.whl", hash = "sha256:88211867b27b86e0ddaabe12a3f303a654679aa49b3b42f8f8774c5678b18370", size = 2892753, upload-time = "2026-12-16T15:51:53.967Z" },
+]
+
+[[package]]
+name = "mypy-boto3-ecr"
+version = "1.45.0"
+source = { registry = "https://pypi.org/simple" }
+sdist = { url = "https://files.pythonhosted.org/packages/c1/7c/b858fff1ca38f7da29c0afa9153ec4fd473333a8f12ec88a8b74c4421d6b/mypy_boto3_ecr-1.45.0.tar.gz", hash = "sha256:dd11b02ecfc115d414cd38378d92f9b8952b9a7b3393c6fb155cd3e832406757", size = 38979, upload-time = "2026-12-14T22:03:48.889Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/25/c4/6ebe21d7d8f37f155d6a2aefb4f224f06accf8aaeb64130e155087e84aab/mypy_boto3_ecr-1.45.0-py3-none-any.whl", hash = "sha256:e65fc0237dc92f46d42e1e6e75edd8b41468fd77fbf08dd88596c361d8d3e241", size = 45650, upload-time = "2026-12-14T22:03:46.756Z" },
 ]
 
 [[package]]
