@@ -457,6 +457,17 @@ def test_unsupported_requests(images: ImageClient, repository: str) -> None:
     images.assert_complete(repository, "latest", image)
 
 
+def test_what_is_attached_to_an_image_is_found_by_tag(images: ImageClient, repository: str) -> None:
+    """Clients do so only if the answer is 404.
+
+    https://github.com/opencontainers/distribution-spec/blob/v1.1.1/spec.md#unavailable-referrers-api
+    """
+    image = new_image()
+    images.push(repository, image, "latest")
+    reply = images.send("GET", f"{repository}/referrers/{image.digest}")
+    assert reply.error() == (404, "UNSUPPORTED")
+
+
 # Space
 
 

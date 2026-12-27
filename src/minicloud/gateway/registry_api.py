@@ -245,6 +245,7 @@ _MANIFEST = re.compile(r"(.+)/manifests/([^/]+)")
 _UPLOADS = re.compile(r"(.+)/blobs/uploads/?()")
 _UPLOAD = re.compile(r"(.+)/blobs/uploads/([^/]+)")
 _LAYER = re.compile(r"(.+)/blobs/([^/]+)")
+_REFERRERS = re.compile(r".+/referrers/[^/]+")
 
 # The first whose method and path match
 _OPERATIONS = [
@@ -279,7 +280,11 @@ async def respond(request: Request, identity: Identity, registry: Registry) -> R
             response = await operation.handle(_Call(registry, request, repository, reference))
             response.headers.update(_VERSION)
             return response
-    raise error("UNSUPPORTED", "This operation is not supported.")
+    message = "This operation is not supported."
+    if request.method == "GET" and _REFERRERS.fullmatch(path):
+        # Only this status makes clients look for a tag instead.
+        raise RequestError("UNSUPPORTED", 404, message)
+    raise error("UNSUPPORTED", message)
 
 
 def _authenticate(request: Request, identity: Identity) -> AccessKey:

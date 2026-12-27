@@ -456,6 +456,7 @@ For parameters, images and services:
 - The address of a repository is `127.0.0.1:9000/NAME`, or whatever `--host` and `--port` say. In AWS it is on `amazonaws.com`, and uses HTTPS. Docker accepts plain HTTP only from `127.0.0.0/8`. For any other address, it must be told to.
 - An immutable tag, scanning, encryption settings, tags, filters and every other operation of ECR return `NotImplemented`, which is not an ECR error in AWS. A repository's `encryptionConfiguration` is left out of answers.
 - Docker's protocol can't delete images, list tags or repositories, or mount a layer from another repository. The first three are `UNSUPPORTED`, and clients send the layer instead. Only SHA-256 digests work.
+- Docker's protocol can't list what is attached to an image, such as a signature. The answer is 404, which makes clients keep the list under a tag of its own.
 - An image that is in a list, such as one for several processors, can be deleted together with that list, in one request.
 - Layers that no image uses are removed an hour after the last push to their repository, or whatever `--unused-layer-delay` says. AWS doesn't say when it does so.
 - A push that would leave too little free space gets the error `DENIED`, because clients show its message and don't try again.

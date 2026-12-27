@@ -108,7 +108,9 @@ def docker(tmp_path_factory: pytest.TempPathFactory) -> Iterator[Tool]:
     folder = tmp_path_factory.mktemp("docker")
     program = _podman_program()
     name = f"minicloud-test-docker-{uuid.uuid4().hex}"
-    options = ["--detach", "--privileged", "--network=host", f"--volume={folder}:{folder}"]
+    # Without a volume there, the container's start script hides what is in /tmp, maybe the folder.
+    volumes = ["--volume=/tmp", f"--volume={folder}:{folder}"]
+    options = ["--detach", "--privileged", "--network=host", *volumes]
     # Only pushing and pulling need the network, so nothing about this machine's is changed.
     daemon = ["dockerd", "--host=unix:///var/run/docker.sock", "--bridge=none"]
     daemon += ["--iptables=false", "--ip6tables=false"]
