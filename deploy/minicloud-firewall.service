@@ -1,0 +1,17 @@
+# Optional. See docs/operations.md for how to install this.
+
+[Unit]
+Description=Let only Tailscale reach Mini cloud
+DefaultDependencies=no
+Wants=network-pre.target
+After=local-fs.target
+Before=network-pre.target minicloud.service shutdown.target
+Conflicts=shutdown.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/sbin/nft -f /etc/minicloud-firewall.nft
+
+[Install]
+WantedBy=multi-user.target

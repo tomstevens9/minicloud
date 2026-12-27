@@ -1,0 +1,14 @@
+# Optional. See docs/operations.md for how to install this.
+
+[Unit]
+Description=Back up Mini cloud off-site
+Wants=network-online.target
+After=network-online.target minicloud.service
+
+[Service]
+Type=oneshot
+ExecStart=/bin/bash /opt/minicloud/deploy/offsite-backup.sh
+CacheDirectory=minicloud-offsite
+Environment=RESTIC_CACHE_DIR=/var/cache/minicloud-offsite
+Nice=10
+IOSchedulingClass=idle

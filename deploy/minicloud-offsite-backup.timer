@@ -1,0 +1,12 @@
+# Optional. See docs/operations.md for how to install this.
+
+[Unit]
+Description=Back up Mini cloud off-site every night
+
+[Timer]
+OnCalendar=*-*-* 03:00:00 UTC
+# After being off at that time, do it at the next start.
+Persistent=true
+
+[Install]
+WantedBy=timers.target
