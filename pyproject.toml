@@ -13,9 +13,12 @@ dependencies = [
 [dependency-groups]
 dev = [
     "boto3",
-    "boto3-stubs[iam,lambda,s3,scheduler]",
+    "boto3-stubs[iam,lambda,rds,s3,scheduler]",
     "mypy",
+    # For functions in the tests, because it is pure Python.
+    "pg8000",
     "playwright>=1.66.1",
+    "psycopg[binary]",
     "pytest",
     "pytest-timeout",
     "ruff",

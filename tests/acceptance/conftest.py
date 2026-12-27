@@ -5,6 +5,7 @@ the implementation has to provide:
 
     python -m minicloud --data-dir DIR --port PORT --management-port PORT [--min-free-mib MIB]
         [--max-functions COUNT] [--retry-delay SECONDS] [--docs-dir DIR]
+        [--max-database-memory MIB]
 
 The admin key comes from MINICLOUD_ADMIN_ACCESS_KEY_ID and MINICLOUD_ADMIN_SECRET_ACCESS_KEY.
 Environment variables keep the secret out of the process list. MINICLOUD_REGION optionally
@@ -13,6 +14,9 @@ replaces the default region.
 Functions also need Podman, and an image that this command builds once for each user of the machine:
 
     python -m minicloud build-runtime
+
+The same command builds the image that databases run in. Each running database has a container with
+the label `minicloud.database`, set to the instance's name.
 
 Every container that runs a function has the label `minicloud.function`, set to the function's
 name. The tests use it to check that none are left behind.
@@ -68,7 +72,7 @@ import zipfile
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from concurrent.futures import Future, ThreadPoolExecutor
 from contextlib import AbstractContextManager, contextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from importlib.metadata import version
 from pathlib import Path
 from types import MappingProxyType
@@ -76,10 +80,12 @@ from typing import Any
 from urllib.parse import quote, unquote_plus
 
 import boto3
+import psycopg
 import pytest
 from botocore.exceptions import ClientError
 from mypy_boto3_iam import IAMClient
 from mypy_boto3_lambda import LambdaClient
+from mypy_boto3_rds import RDSClient
 from mypy_boto3_s3 import S3Client
 from mypy_boto3_scheduler import EventBridgeSchedulerClient
 from playwright.sync_api import Browser, Locator, Page, Response, expect, sync_playwright
@@ -246,6 +252,46 @@ class Server:
             aws_access_key_id=access_key_id,
             aws_secret_access_key=secret_access_key,
         )
+
+    def rds(
+        self,
+        *,
+        region: str = REGION,
+        access_key_id: str = ADMIN_ACCESS_KEY_ID,
+        secret_access_key: str = ADMIN_SECRET_ACCESS_KEY,
+    ) -> RDSClient:
+        """The same as client(), but for RDS."""
+        return boto3.client(
+            "rds",
+            endpoint_url=self.endpoint_url,
+            region_name=region,
+            aws_access_key_id=access_key_id,
+            aws_secret_access_key=secret_access_key,
+        )
+
+    def create_database(self, *, wait: bool = True, **settings: Any) -> Database:
+        """A new PostgreSQL instance on a free port, which is available unless told not to wait.
+
+        `settings` are more parameters for CreateDBInstance.
+        """
+        password = secrets.token_hex(16)
+        port, _ = _free_ports()
+        given: Any = {
+            "DBInstanceIdentifier": f"db-{uuid.uuid4().hex}",
+            "DBInstanceClass": "db.t4g.micro",
+            "Engine": "postgres",
+            "AllocatedStorage": 20,
+            "MasterUsername": "master",
+            "MasterUserPassword": password,
+            "Port": port,
+            **settings,
+        }
+        self.rds().create_db_instance(**given)
+        name, password = given["DBInstanceIdentifier"], given["MasterUserPassword"]
+        database = Database(self, name, given["Port"], given["MasterUsername"], password)
+        if wait:
+            database.wait_for("available")
+        return database
 
     def create_role(
         self,
@@ -430,6 +476,11 @@ class User:
             access_key_id=self.access_key_id, secret_access_key=self.secret_access_key
         )
 
+    def rds(self) -> RDSClient:
+        return self.server.rds(
+            access_key_id=self.access_key_id, secret_access_key=self.secret_access_key
+        )
+
     def set_policy(self, *statements: Mapping[str, object], name: str = "policy") -> None:
         """Create or replace one of the user's inline policies."""
         document = {"Version": "2012-10-17", "Statement": statements}
@@ -522,6 +573,73 @@ class Function:
         while self.containers():
             assert time.monotonic() < deadline, "a container was left behind"
             time.sleep(0.1)
+
+
+@dataclass(frozen=True)
+class Database:
+    """A PostgreSQL instance."""
+
+    server: Server
+    name: str
+    port: int
+    user: str
+    password: str
+
+    def on(self, server: Server) -> Database:
+        """The same instance, once another server runs on its data."""
+        return replace(self, server=server)
+
+    def describe(self) -> Any:
+        [found] = self.server.rds().describe_db_instances(DBInstanceIdentifier=self.name)[
+            "DBInstances"
+        ]
+        return found
+
+    def wait_for(self, status: str, within_seconds: float = 45) -> None:
+        """boto3's waiters ask only every 30 seconds."""
+        deadline = time.monotonic() + within_seconds
+        while (current := self.describe()["DBInstanceStatus"]) != status:
+            assert current != "failed", self.server.log_path.read_text()[-3000:]
+            assert time.monotonic() < deadline, f"it is still {current}, not {status}"
+            time.sleep(0.1)
+
+    def connect(self, **settings: Any) -> psycopg.Connection:
+        """A connection to the database `postgres` as the master user, without transactions."""
+        given: Any = {
+            "host": HOST,
+            "port": self.port,
+            "user": self.user,
+            "password": self.password,
+            "dbname": "postgres",
+            "autocommit": True,
+            "connect_timeout": 10,
+            **settings,
+        }
+        return psycopg.connect(**given)
+
+    def query(self, statement: str, **settings: Any) -> list[Any]:
+        """The rows that a statement returns, on a connection of its own."""
+        with self.connect(**settings) as connection:
+            cursor = connection.execute(statement.encode())
+            return cursor.fetchall() if cursor.description else []
+
+    def delete(self) -> None:
+        """Delete it, and wait until it has gone."""
+        rds = self.server.rds()
+        rds.delete_db_instance(DBInstanceIdentifier=self.name, SkipFinalSnapshot=True)
+        deadline = time.monotonic() + 45
+        while True:
+            try:
+                self.describe()
+            except rds.exceptions.DBInstanceNotFoundFault:
+                return
+            assert time.monotonic() < deadline, "it was not deleted"
+            time.sleep(0.1)
+
+    def containers(self) -> list[str]:
+        """The IDs of its containers, including stopped ones."""
+        label = f"label=minicloud.database={self.name}"
+        return run_podman("ps", "--all", "--quiet", "--filter", label).split()
 
 
 @dataclass(frozen=True)
@@ -628,13 +746,14 @@ class Installation:
         max_functions: int | None = None,
         retry_delay: int | None = None,
         docs_dir: Path | None = None,
+        max_database_memory: int | None = None,
     ) -> AbstractContextManager[Server]:
         """Start a server on this data directory, and stop it when the block ends.
 
         It refuses uploads that would leave less than `min_free_mib` free on the disk, and runs up
         to `max_functions` functions at once. The second attempt to deliver an event comes
         `retry_delay` seconds after the first fails, and the third after twice as long again. The
-        doc site is in `docs_dir`.
+        doc site is in `docs_dir`. Running databases may have `max_database_memory` MiB in total.
         """
         settings = {} if region is None else {"MINICLOUD_REGION": region}
         options = {
@@ -642,6 +761,7 @@ class Installation:
             "--max-functions": max_functions,
             "--retry-delay": retry_delay,
             "--docs-dir": docs_dir,
+            "--max-database-memory": max_database_memory,
         }
         arguments = []
         for name, value in options.items():
@@ -824,9 +944,28 @@ def scheduler(server: Server) -> EventBridgeSchedulerClient:
     return server.scheduler()
 
 
+@pytest.fixture(scope="module")
+def database_server(
+    tmp_path_factory: pytest.TempPathFactory, function_runtime: None
+) -> Iterator[Server]:
+    """A server for tests of databases, which may have more of them than by default."""
+    root = tmp_path_factory.mktemp("databases")
+    data_dir = root / "data"
+    data_dir.mkdir()
+    options = ["--max-database-memory", "16384"]
+    with _run_server(data_dir, root / "server.log", arguments=options) as running:
+        yield running
+
+
+@pytest.fixture(scope="module")
+def database(database_server: Server) -> Iterator[Database]:
+    """An available instance that the tests of a module share."""
+    yield database_server.create_database()
+
+
 @pytest.fixture(scope="session")
 def function_runtime() -> None:
-    """The image that functions run in. Building it the first time needs the internet."""
+    """The images of functions and databases. Building them the first time needs the internet."""
     command = [sys.executable, "-m", "minicloud", "build-runtime"]
     result = subprocess.run(command, capture_output=True, text=True)
     assert result.returncode == 0, result.stderr
@@ -844,7 +983,10 @@ def installation(tmp_path: Path) -> Iterator[Installation]:
     data_dir = tmp_path / "data"
     data_dir.mkdir()
     yield Installation(data_dir, tmp_path / "server.log")
-    # pytest keeps temporary directories from recent runs, and these can hold a gigabyte.
+    # pytest keeps temporary directories from recent runs, and these can hold a gigabyte. The files
+    # of databases belong to users that only Podman can act for.
+    if any((data_dir / "databases").glob("*/*")):
+        run_podman("unshare", "rm", "-rf", str(data_dir / "databases"))
     shutil.rmtree(data_dir)
 
 
