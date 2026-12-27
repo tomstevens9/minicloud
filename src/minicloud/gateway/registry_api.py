@@ -209,11 +209,13 @@ async def _receive(request: Request, upload: Upload) -> None:
         if found is None:
             raise error("BLOB_UPLOAD_INVALID", "The Content-Range must be like 0-1023.")
         upload.check_start(int(found[1]))
+    body = request.stream()
     try:
-        await write_body(request.stream(), upload.write)
+        await write_body(body, upload.write)
     except NoSpaceForImages:
         discarded = 0
-        async for chunk in request.stream():
+        # What is left of it, if anything
+        async for chunk in body:
             discarded += len(chunk)
             if discarded > _MAX_DISCARDED:
                 break

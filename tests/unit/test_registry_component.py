@@ -2,6 +2,8 @@
 
 import hashlib
 import json
+import os
+import resource
 import time
 from collections.abc import Callable, Iterator
 from contextlib import closing
@@ -137,6 +139,53 @@ def test_upload_is_used_by_one_request_at_a_time(tmp_path: Path) -> None:
             registry.cancel_upload(upload)
         with pytest.raises(UploadNotFound), registry.using(upload):
             pass
+
+
+def test_part_that_was_written_only_partly_is_no_part_of_the_layer(tmp_path: Path) -> None:
+    """As when the disk fills in the middle of it, and there is space again later."""
+    first, second = os.urandom(1000), os.urandom(1000)
+    with closing(open_registry(tmp_path, 60)) as registry:
+        registry.create_repository("app")
+        upload = registry.start_upload("app")
+        with registry.using(upload):
+            upload.write(first)
+            limits = resource.getrlimit(resource.RLIMIT_FSIZE)
+            resource.setrlimit(resource.RLIMIT_FSIZE, (1300, limits[1]))
+            try:
+                with pytest.raises(OSError, match="too large"):
+                    upload.write(second)
+            finally:
+                resource.setrlimit(resource.RLIMIT_FSIZE, limits)
+            upload.write(second[:200])
+            digest = digest_of(first + second[:200])
+            registry.finish_upload("app", upload, digest)
+        size, file = registry.open_layer("app", digest)
+        with file:
+            assert file.read() == first + second[:200]
+        assert size == 1200
+
+
+def test_layers_stay_while_the_last_one_is_flushed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """That can take long, and so can sending it."""
+    delay = 0.3
+    with closing(open_registry(tmp_path, delay)) as registry:
+        registry.create_repository("app")
+        first = push_layer(registry, b"first")
+        upload = registry.start_upload("app")
+        flush = os.fsync
+
+        def flush_slowly(file: int) -> None:
+            time.sleep(delay)
+            flush(file)
+
+        with registry.using(upload):
+            time.sleep(2 * delay)
+            upload.write(b"second")
+            monkeypatch.setattr(os, "fsync", flush_slowly)
+            registry.finish_upload("app", upload, digest_of(b"second"))
+        assert registry.layer_size("app", first) == 5
 
 
 def test_pushing_while_unused_layers_are_removed(tmp_path: Path) -> None:

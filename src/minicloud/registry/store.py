@@ -394,17 +394,11 @@ class Registry:
 
         The upload ends in any case.
         """
-        with self._lock:
-            self._uploads.pop(upload.id, None)
+        file = None
         try:
             if not is_digest(digest):
                 raise InvalidDigest("A digest must be sha256: and 64 hexadecimal digits.")
             file = upload.finish(digest)
-        except BaseException:
-            upload.discard()
-            raise
-        kept = False
-        try:
             with full_disk_refused(), self._database.transaction() as rows:
                 key = _find_repository(rows, repository)
                 self._pushed_at[key] = time.monotonic()
@@ -412,9 +406,12 @@ class Registry:
                     "INSERT INTO layers VALUES (?, ?, ?, ?) ON CONFLICT DO NOTHING",
                     (key, digest, upload.size, file),
                 )
-            kept = bool(added.rowcount)
+            if added.rowcount:
+                file = None
         finally:
-            if not kept:
+            # Not before, because the repository looks busy only as long as it has an upload.
+            self.cancel_upload(upload)
+            if file is not None:
                 self._files.remove([file])
 
     def cancel_upload(self, upload: Upload) -> None:

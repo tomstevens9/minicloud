@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import base64
 import json
+import os
 import secrets
 import shutil
 import socket
@@ -571,6 +572,29 @@ def test_push_without_enough_space(installation: Installation) -> None:
         reply = images.finish_upload(location, digest_of(image.layers[0]), image.layers[0])
         assert reply.error() == (403, "DENIED")
         wait_until(lambda: stored_bytes(installation.data_dir) < before + MIB)
+
+
+@pytest.mark.parametrize("size", [100, 3 * MIB])
+def test_space_runs_out_during_an_upload(installation: Installation, size: int) -> None:
+    """Something else uses it up. The answer says so, however much of the layer is left to read."""
+    free = shutil.disk_usage(installation.data_dir.parent).free // MIB
+    content = secrets.token_bytes(size)
+    other = installation.data_dir.parent / "other"
+    with installation.run(min_free_mib=free - 200) as server:
+        images = ImageClient.sign_in(server.ecr())
+        repository = server.create_repository()
+        location = images.start_upload(repository)
+        with other.open("wb") as file:
+            os.posix_fallocate(file.fileno(), 0, 400 * MIB)
+        try:
+            reply = images.finish_upload(location, digest_of(content), content)
+        finally:
+            other.unlink()
+        assert reply.error() == (403, "DENIED")
+        assert "space" in reply.body.decode()
+        assert images.send("GET", location).error() == (404, "BLOB_UPLOAD_UNKNOWN")
+        # There is space again.
+        images.push(repository, new_image(size), "latest")
 
 
 # Durability

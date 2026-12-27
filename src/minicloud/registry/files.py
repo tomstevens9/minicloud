@@ -129,7 +129,10 @@ class Upload:
 
     def write(self, data: bytes | bytearray) -> None:
         self._files.check_space(len(data))
-        with full_disk_refused(), self._path.open("ab") as file:
+        with full_disk_refused(), self._path.open("r+b") as file:
+            # Not the end of the file, because an attempt that failed may have written a part.
+            file.truncate(self.size)
+            file.seek(self.size)
             file.write(data)
         self._sha256.update(data)
         self.size += len(data)
