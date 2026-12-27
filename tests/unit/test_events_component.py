@@ -285,9 +285,13 @@ def test_event_that_finishes_while_the_queue_is_read_is_not_repeated(
     setup.functions.finish = finish
     setup.put("slow")
 
+    uploaded = False
+
     def until() -> bool:
-        if setup.functions.keys == ["slow"] and not release.is_set():
-            # Makes the dispatcher read the queue again.
+        nonlocal uploaded
+        if setup.functions.keys == ["slow"] and not uploaded:
+            # Makes the dispatcher read the queue again. Only once: each upload is an event.
+            uploaded = True
             setup.put("next")
         return "next" in setup.functions.keys
 
