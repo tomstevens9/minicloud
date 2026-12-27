@@ -1,0 +1,10 @@
+# Lets only Tailscale and this machine itself reach Mini cloud. See docs/operations.md.
+# Loading it again replaces it, and it leaves all other firewall rules alone.
+table inet minicloud
+delete table inet minicloud
+table inet minicloud {
+  chain input {
+    type filter hook input priority -10; policy accept;
+    iifname != { "lo", "tailscale0" } tcp dport { 9000, 9001 } counter drop
+  }
+}

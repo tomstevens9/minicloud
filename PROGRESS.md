@@ -14,12 +14,11 @@ history. Keep this file short: replace what is out of date, don't add a diary.
 | 5. Functions | Done, reviewed and merged into `main` |
 | 6. Events | Done, reviewed and merged into `main` |
 | 7. Schedules | Done, reviewed and merged into `main` |
-| 8. Console and doc site | Implemented on `milestone-8-console`, waiting for review |
+| 8. Console and doc site | Done, reviewed and merged into `main` |
 
 ## Next step
 
-Review and merge milestone 8. It is the last one in `SPEC.md`, so v1 is then complete. What comes
-after it hasn't been decided.
+Every milestone in `SPEC.md` is done, so v1 is complete. What comes after it hasn't been decided.
 
 ## Known gaps
 
@@ -58,6 +57,7 @@ after it hasn't been decided.
   reports an error.
 - Functions have only been tried on Ubuntu 26.04 and Debian 13. SELinux, as on Fedora, may stop
   containers from reading the code or using the API.
+- Nothing warns when an off-site backup fails.
 
 ## Working on this machine
 

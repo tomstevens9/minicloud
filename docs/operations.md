@@ -8,6 +8,8 @@ Run all commands as root.
 
 You need `curl`, and a copy of this repository in `/opt/minicloud`, owned by root. For example, use `git clone` or copy the files there.
 
+If the machine is a virtual one, made from Debian 13's cloud image and booting with BIOS, give it a virtual video card. Without one, that image restarts for ever as soon as it boots.
+
 Install [uv](https://docs.astral.sh/uv/), and use it to install Python and the server's dependencies where the service can read them:
 
 ```bash
@@ -94,7 +96,7 @@ The log is whatever the function wrote, so treat it as confidential.
 
 The console is at `http://127.0.0.1:9001/console/`, and the doc site at `http://127.0.0.1:9001/docs/`. The [README](../README.md#console) says what the console can do, and which permissions it needs.
 
-Both can only be opened on the machine itself. To use them from another one, forward the port through SSH, and open the same addresses there while this runs:
+Both can only be opened on the machine itself. To use them from another one, [use Tailscale](#using-it-through-tailscale), or forward the port through SSH and open the same addresses there while this runs:
 
 ```
 ssh -N -L 9001:127.0.0.1:9001 YOU@THE-MACHINE
@@ -121,9 +123,36 @@ Uploads of objects that would leave less than `--min-free-mib` free (1,024 MiB b
 
 `GET /health` on the management port returns 200 and `ok`, or 503 and `unavailable` if the server can't use its databases. The reason is in the log. systemd restarts the server if it exits, but doesn't use the health check.
 
+## Using it through Tailscale
+
+[Tailscale](https://tailscale.com/) connects your own devices in a private network, and encrypts everything between them. This makes Mini cloud available there, and nowhere else.
+
+Install Tailscale on the machine, and turn off key expiry for it in Tailscale's admin console. Otherwise it drops out of the network after some months. Don't use Tailscale Funnel, which would expose the server to the internet.
+
+Find the machine's address with `tailscale ip -4`, and set it in `/etc/minicloud/minicloud.env`, together with any other options:
+
+```
+MINICLOUD_OPTIONS=--host 100.64.0.1
+```
+
+Then run `systemctl restart minicloud`. From now on `127.0.0.1` doesn't answer, so use the Tailscale address wherever this guide has `127.0.0.1`. When the machine boots, the server may start before the address exists. It then fails, and systemd tries again every 2 seconds.
+
+Linux accepts traffic for any of its addresses on every network interface. So another machine on the same local network can still reach the server, if it sends traffic for the Tailscale address to this machine. These firewall rules prevent that. If you changed the ports, change them in `/etc/minicloud-firewall.nft` too:
+
+```bash
+apt-get update
+apt-get install -y --no-install-recommends nftables
+cp /opt/minicloud/deploy/minicloud-firewall.nft /etc/
+cp /opt/minicloud/deploy/minicloud-firewall.service /etc/systemd/system/
+systemctl daemon-reload
+systemctl enable --now minicloud-firewall
+```
+
 ## Upgrading
 
 A newer server upgrades the data when it starts, and older servers refuse it from then on. The only way back is a backup.
+
+If `/opt/minicloud` is a git clone, `bash /opt/minicloud/deploy/upgrade.sh` does all of the steps below, for the newest version of the branch. If one fails before the new version starts, it puts the old one back.
 
 1. [Make a backup](#backing-up) with the version that is running now. Milestone 3 and earlier can't do this: run `systemctl stop minicloud`, and copy the whole of `/var/lib/minicloud` instead.
 2. Replace the files in `/opt/minicloud` with the new version. Keep `.venv`.
@@ -150,7 +179,7 @@ runuser -u minicloud -- /opt/minicloud/.venv/bin/python -m minicloud backup --da
 ```
 
 - **A backup contains secret keys**, as well as all the objects, functions with their environment variables and recent logs, schedules, and events that are waiting or have failed. After restoring, waiting events are delivered, so functions may run again for objects that they had already dealt with. Schedules make up for the time since the backup with one run each, and any that were deleted since then are back. Only its owner can read it. Keep it that way for any copies, and encrypt those that leave the machine.
-- **Copy backups to another machine.** One on the same disk doesn't help when the disk fails.
+- **Copy backups to another machine.** One on the same disk doesn't help when the disk fails. [Backing up off-site](#backing-up-off-site) does this every night.
 - **Back up `/etc/minicloud/minicloud.env` too.** It has the admin's secret, which isn't in the data.
 - Every backup is complete, so it takes as much space as the objects do. Old ones are not removed for you.
 - A backup on the same disk as the data is refused if it would leave less than 1,024 MiB free, so that the server can keep working. If you change `--min-free-mib` for the server, add the same option to this command.
@@ -185,6 +214,60 @@ If restoring is interrupted, remove `/var/lib/minicloud.restored` and start agai
 **Never put an older database beside newer object files.** When the server starts, it deletes every object file that the database doesn't mention, so newer objects would be lost. Always restore a whole backup.
 
 On a new machine, follow [Installing](#installing) first. Then put the backup in `/var/backups/minicloud`, readable by the `minicloud` user, and your old settings in `/etc/minicloud/minicloud.env`.
+
+## Backing up off-site
+
+This sends a backup to another place every night, and keeps 7 daily, 4 weekly and 6 monthly ones. It uses [restic](https://restic.net/), which encrypts everything before it leaves the machine, and can store it in Backblaze B2, Amazon S3 and [many other places](https://restic.readthedocs.io/en/stable/030_preparing_a_new_repo.html). Each backup includes the settings, with the admin's secret.
+
+Install restic, and create a random password for the backups:
+
+```bash
+apt-get update
+apt-get install -y --no-install-recommends restic
+install -d -m 700 /etc/minicloud-offsite
+(umask 077; set -o noclobber; head -c 32 /dev/urandom | base64 > /etc/minicloud-offsite/password)
+```
+
+**Keep a copy of `/etc/minicloud-offsite/password` somewhere else, such as in a password manager.** Without it, nobody can read the backups.
+
+Create a private bucket for the backups, and a key that can only use that bucket. It must be allowed to delete, or old backups can't be removed. Then create `/etc/minicloud-offsite/env`, which only root may read. For Backblaze B2, with the key's ID and the key as the last two:
+
+```
+RESTIC_REPOSITORY=s3:https://ENDPOINT/BUCKET
+RESTIC_PASSWORD_FILE=/etc/minicloud-offsite/password
+AWS_ACCESS_KEY_ID=KEY_ID
+AWS_SECRET_ACCESS_KEY=KEY
+```
+
+Create the repository, make the first backup, and turn on the nightly ones:
+
+```bash
+chmod 600 /etc/minicloud-offsite/env
+(set -a; . /etc/minicloud-offsite/env; restic init)
+cp /opt/minicloud/deploy/minicloud-offsite-backup.* /etc/systemd/system/
+systemctl daemon-reload
+systemctl start minicloud-offsite-backup.service
+systemctl enable --now minicloud-offsite-backup.timer
+```
+
+- Nothing tells you when a backup fails. `systemctl status minicloud-offsite-backup` shows the last one, and `journalctl -u minicloud-offsite-backup` those before.
+- The disk needs room for one more copy of the data while a backup is made.
+- Someone who takes over this machine can delete the off-site backups too, because the key is on it.
+
+To restore, fetch the newest one:
+
+```bash
+(
+set -ea
+. /etc/minicloud-offsite/env
+umask 077
+restic restore latest --tag minicloud --target /root/minicloud-offsite
+install -d -o minicloud -g minicloud -m 700 /var/backups/minicloud
+install -o minicloud -g minicloud -m 600 /root/minicloud-offsite/var/backups/minicloud-offsite/minicloud.tar "/var/backups/minicloud/$(date +%Y-%m-%d-%H%M%S).tar"
+)
+```
+
+Then follow [Restoring](#restoring), which uses the newest file in `/var/backups/minicloud`. On a new machine, follow [Installing](#installing) first and create `/etc/minicloud-offsite` again, with the old password. The old settings are in `/root/minicloud-offsite/etc/minicloud/minicloud.env`. Remove `/root/minicloud-offsite` afterwards, because it contains secrets.
 
 ## Finding problems
 
