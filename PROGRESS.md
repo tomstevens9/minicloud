@@ -17,11 +17,18 @@ history. Keep this file short: replace what is out of date, don't add a diary.
 | 8. Console and doc site | Done, reviewed and merged into `main` |
 | 9. OpenTofu and Terraform | Done, reviewed and merged into `main` |
 | 10. Databases | Specified in `SPEC.md`, not started |
+| 11. Parameters | Specified in `SPEC.md`, not started |
+| 12. Image registry | Specified in `SPEC.md`, not started |
+| 13. Services | Specified in `SPEC.md`, not started |
+| 14. Moving recipe-store in | Specified in `SPEC.md`, not started |
 
 ## Next step
 
 v1 and milestone 9 are complete. Milestone 10, databases, comes next. Start with its "Try first" and
 "Decisions still open" in `SPEC.md`, before writing the acceptance tests.
+
+Milestones 11 to 14 let recipe-store run in Mini cloud. "Gap analysis" in `SPEC.md` says why each is
+needed, and why Home Assistant, UpSnap and Omada stay outside.
 
 ## Known gaps
 

@@ -1,8 +1,8 @@
 # Mini cloud: v1 spec
 
-A small, AWS-compatible cloud that runs on one Linux machine: object storage, identity, functions and PostgreSQL databases.
+A small, AWS-compatible cloud that runs on one Linux machine: object storage, identity, functions, PostgreSQL databases and long-running containers.
 
-It is meant to be used, not only tested: services on the machine will depend on it and keep real data in it. Long-running services, such as web apps, run outside it, under systemd or Docker, and use it through the AWS APIs. PostgreSQL is the exception, from [milestone 10](#10-databases).
+It is meant to be used, not only tested: services on the machine will depend on it and keep real data in it. Until milestone 10, long-running services run outside it, under systemd or Docker, and use it through the AWS APIs. [Milestone 10](#10-databases) brings in PostgreSQL, and [milestones 11 to 14](#gap-analysis-running-this-machines-services) web apps in containers. Programs that depend on the local network or on hardware stay outside.
 
 ## Finish line
 
@@ -27,15 +27,18 @@ This must pass from a clean checkout, and still pass after the server is restart
 | **Events** | Durable queue between storage and functions, with retries, and schedules |
 | **Console** | Web pages for looking after the other components |
 | **Databases** | Database instances, their containers, ports, passwords and storage limits |
+| **Parameters** | Settings and secrets for services |
+| **Registry** | Container images built on the machine |
+| **Services** | Task definitions, services, their containers and volumes |
 
-The databases component, and what this section says about databases, arrive with milestone 10.
+The databases component, and what this section says about databases, arrive with milestone 10. Parameters arrive with milestone 11, the registry with 12 and services with 13.
 
 - Mini cloud is one process with two ports, and one more for each database. The API port serves only AWS requests. The management port serves the health check, the console and the doc site, because any path on the API port, such as `/console`, could be a bucket.
 - Components are separate Python packages, so they can be split out later.
 - A component calls another only through that component's public interface. It never reads another's tables or files.
 - The gateway authenticates every request and asks identity for a decision before calling a component. The console does the same for its own requests.
-- The gateway routes on the service name in the signature's credential scope: `s3`, `iam`, `lambda`, `scheduler` or `rds`.
-- Metadata lives in SQLite. Object data, function code and each database's files live on the filesystem. Everything sits under one data directory.
+- The gateway routes on the service name in the signature's credential scope: `s3`, `iam`, `lambda`, `scheduler`, `rds`, `ssm`, `ecr` or `ecs`. Docker's registry protocol isn't signed, so the gateway recognises it by its path, `/v2/`. That can't be a bucket, because their names have at least three characters.
+- Metadata lives in SQLite. Object data, function code, images, volumes and each database's files live on the filesystem. Everything sits under one data directory.
 
 ## Requirements for every milestone
 
@@ -196,6 +199,7 @@ Mini cloud runs PostgreSQL, managed through part of the RDS API. The cost is tha
 - Instances that were running start again with the server. One that crashes is restarted.
 - Functions can connect to an instance at the same address and port as programs on the machine.
 - The backup command includes every instance, whether it is running or stopped.
+- The `vector` extension, from pgvector. RDS has it, but PostgreSQL's own image doesn't. The master user can install it with `CREATE EXTENSION`. recipe-store needs it.
 - Without Podman, everything else still works, as with functions.
 - `aws_db_instance` works with OpenTofu and Terraform. The [guide](docs/terraform.md) gets an example, which must say that:
   - `skip_final_snapshot` has to be `true`, or `destroy` is refused;
@@ -210,6 +214,7 @@ Mini cloud runs PostgreSQL, managed through part of the RDS API. The cost is tha
 - A committed transaction survives killing the server, and killing the database's own container.
 - A backup taken during writes restores to a server where every instance starts, and has every transaction committed before the backup began.
 - A function can read and write a table.
+- The master user can run `CREATE EXTENSION vector`, and make an `hnsw` index. A dump of a PostgreSQL 17 database that uses both can be restored.
 - A database that uses too much memory or disk space doesn't affect objects, functions or other databases.
 - The server doesn't put the master password in the data directory, a backup, a log or any program's arguments. A Terraform state that someone keeps in a bucket can still contain it.
 - Deleting an instance leaves no container, port or file behind. Deleting one without `SkipFinalSnapshot` is refused.
@@ -253,11 +258,146 @@ Four things could change the design, so try them before writing the acceptance t
 3. The speed of connections passed through the server, compared with a direct one.
 4. `aws_db_instance` against a stub of the API. What the provider sends is known only from its source.
 
+### Gap analysis: running this machine's services
+
+The machine that Mini cloud was built for runs four services in Docker and a virtual machine. The goal of milestones 11 to 14 is that one of them, recipe-store, runs in Mini cloud instead. It is a web app with a database, which is what AWS is for. This is what it needs, as of 27 December 2026:
+
+| Needed | What there is | Gap | Milestone |
+|---|---|---|---|
+| PostgreSQL with pgvector | Databases are specified, but without `vector` | The extension | 10 |
+| API keys and the database's password | Environment variables of a function | Somewhere to keep them outside a task definition, which anyone who may describe it can read | 11 |
+| An image built on the machine | One image, built by `build-runtime` | Any image, and somewhere to keep it | 12 |
+| Containers that keep running | Functions, which end after each invocation, and databases, with a fixed image | Restarts, updates, and several containers that work together | 13 |
+| The internet, for two APIs and for recipes on web pages | Containers have no network | A way out that doesn't lead to the management port | 13 |
+| A volume for photos | Objects, and files of databases | Volumes that outlive a container, also in backups | 13 |
+| HTTPS and a name of its own | None. Out of scope | None. It keeps its Tailscale sidecar, which has both | 13 |
+| Its existing data | Restoring a whole backup | Importing a volume and a database | 14 |
+
+The other three stay where they are. All need the network of the machine itself, because they look for devices around them. Mini cloud would have to leave its virtual machine, and their containers could reach the management port and every database. Little would be gained: their devices, automations and schedules live in their own data, not in anything that Terraform could manage.
+
+| Service | Why it stays outside |
+|---|---|
+| **Home Assistant** | As a container it has no add-ons, now called apps, and no updates with one click. Its documentation recommends Home Assistant OS, which it runs today, and runs the container with `--privileged`. An upgrade of Mini cloud would stop its automations |
+| **UpSnap** | It can't scan the network without the capability `CAP_NET_RAW`, which rootless Podman can't give it there. It is small, and works as it is |
+| **Omada** | The closest call, because its image can run without root. But its database can be damaged unless it is stopped cleanly, and moving it would only change what starts the container |
+
+Two other virtual machines also stay outside. `devbox` exists to keep untrusted programs away from everything else here, and `win10` is switched off.
+
+### 11. Parameters
+
+Keep settings and secrets in Systems Manager's Parameter Store, so that a task definition can refer to them.
+
+- Put, get, describe and delete parameters of the types `String` and `SecureString`.
+- Names can be paths, such as `/recipe-store/anthropic-api-key`.
+- `aws_ssm_parameter` works with OpenTofu and Terraform. The guide recommends `value_wo`, which keeps the value out of the state.
+
+| Operation | Parameters |
+|---|---|
+| PutParameter | `Name`, `Value`, `Type` (`String` or `SecureString`), `Overwrite`, `Description`, `Tier` (only `Standard`), `DataType` (only `text`), `AllowedPattern` (only empty) |
+| GetParameter | `Name`, `WithDecryption` |
+| GetParameters | `Names`, `WithDecryption` |
+| DescribeParameters | `ParameterFilters` (only `Name` with `Equals`), `MaxResults`, `NextToken` |
+| DeleteParameter | `Name` |
+
+**Done when:** a value survives a restart and a backup. It never appears in a log, an error or the console, nor in GetParameter's answer for a `SecureString` without `WithDecryption`. A user reads only the parameters that their policies allow. With both tools, a second `plan` shows no changes, and changing a value updates the parameter in place.
+
+### 12. Image registry
+
+Keep images that were built on the machine, such as recipe-store's, through part of ECR's API.
+
+- Create, describe and delete repositories. List and delete images.
+- GetAuthorizationToken, whose password works with `docker login` and `podman login` for 12 hours. It has the permissions of whoever asked for it, and stops working when their access key is deleted.
+- Push and pull with unmodified Docker and Podman, through the registry protocol at `/v2/` on the API port.
+- Layers are streamed to the disk, checked against their digest, and stored once per repository. A push that would leave too little free space is refused.
+- Layers that no image uses any more are removed, but never while a push may still need them.
+- `aws_ecr_repository` works with OpenTofu and Terraform, including `force_delete`.
+
+| Operation | Parameters |
+|---|---|
+| CreateRepository | `repositoryName`, `imageTagMutability` (only `MUTABLE`), `imageScanningConfiguration` (only with `scanOnPush` false) |
+| DescribeRepositories | `repositoryNames`, `maxResults`, `nextToken` |
+| DeleteRepository | `repositoryName`, `force` |
+| ListImages, DescribeImages | `repositoryName`, `imageIds` (only DescribeImages), `maxResults`, `nextToken` |
+| BatchDeleteImage | `repositoryName`, `imageIds` |
+| GetAuthorizationToken | None |
+
+**Done when:** an image of 1 GB pushed by Docker is pulled by Podman with the same digest, while the server uses less than 200 MB of memory. A push that is interrupted leaves no image, and can be repeated. A user who may only pull can't push. Deleting an image frees its space, but not layers that another one uses. Images are in backups. With both tools, a second `plan` shows no changes.
+
+### 13. Services
+
+Run containers that keep running, through part of the ECS API. This milestone is finished when recipe-store can run in Mini cloud.
+
+- Register, describe, list and deregister task definitions, with one or more containers each.
+- Create, describe, list, update and delete clusters and services. A service keeps one task running, or none.
+- A container that exits takes its task down if it is `essential`, and the service starts a new task. If that keeps happening, the delay grows to at most 5 minutes, and it never gives up.
+- Updating a service stops the old task before it starts the new one, because both would need the same volume and ports.
+- Images come from public registries or from [milestone 12](#12-image-registry). A restart uses the image that is already there, so it works without the internet. A new deployment looks for a newer one.
+- The network mode `awsvpc`. The containers of a task share one network of their own, and so reach each other on `127.0.0.1`. They can reach the internet, the API port and the database ports, but not the management port. Nothing outside can connect to them, except through a sidecar such as Tailscale's.
+- Named volumes that outlive tasks, and others that are removed with their task. Shared volumes are in backups.
+- Environment variables, and secrets from [milestone 11](#11-parameters), read with the permissions of the task's execution role.
+- Limits on memory for each container, and on all services together with `--max-service-memory`, 1 GiB by default.
+- Services that were running start again with the server, after the databases have started.
+- The console shows services, why their last tasks stopped, and the end of each container's log.
+- `aws_ecs_cluster`, `aws_ecs_task_definition` and `aws_ecs_service` work with OpenTofu and Terraform.
+- The operations guide says how to update an image, go back to the previous task definition, and remove a volume.
+
+| Operation | Parameters |
+|---|---|
+| CreateCluster | `clusterName` |
+| DescribeClusters, ListClusters, DeleteCluster | `clusters`, `include`, or `cluster` |
+| RegisterTaskDefinition | `family`, `networkMode` (only `awsvpc`), `containerDefinitions`, `volumes`, `executionRoleArn`, `requiresCompatibilities` (only `EC2`) |
+| DescribeTaskDefinition, DeregisterTaskDefinition, ListTaskDefinitions | `taskDefinition`, `include`, `familyPrefix`, `status` |
+| CreateService | `cluster`, `serviceName`, `taskDefinition`, `desiredCount` (0 or 1), `deploymentConfiguration` (only a minimum of 0% and a maximum of 100%), `launchType` (only `EC2`), `schedulingStrategy` (only `REPLICA`), `clientToken`, `enableECSManagedTags` and `enableExecuteCommand` (only false) |
+| UpdateService | `cluster`, `service`, `taskDefinition`, `desiredCount`, `forceNewDeployment`, `deploymentConfiguration` (as above) |
+| DescribeServices, ListServices, DeleteService | `cluster`, `services`, `include`, or `service` and `force` |
+| ListTasks, DescribeTasks, StopTask | `cluster`, `serviceName`, `tasks`, or `task` and `reason` |
+
+| Part of a task definition | Settings |
+|---|---|
+| Container | `name`, `image`, `essential`, `memory` (required), `cpu`, `entryPoint`, `command`, `environment`, `secrets`, `mountPoints`, `stopTimeout`, `user`, `workingDirectory`, `portMappings` |
+| Volume | `name`, `dockerVolumeConfiguration` with `scope` (`shared` or `task`), `autoprovision` (only true, for `shared`) and `driver` (only `local`) |
+
+**Done when:**
+
+- A web app with a database, a secret, a volume and a sidecar runs from one `apply`. With both tools, a second `plan` shows no changes, also after the server is restarted. A new image or setting replaces the task, and `destroy` removes everything but the shared volumes.
+- The service comes back after killing its container, the server, or the machine, with its volume as it was.
+- A container that uses too much memory is stopped, and nothing else is affected.
+- A task can't reach the management port, by any address of the machine, or read a parameter that its execution role doesn't allow.
+- A secret isn't in the answers of the ECS API, the console, a log, or any program's arguments.
+- A backup taken while a container writes to SQLite in its volume restores to a volume where SQLite finds no damage, and every transaction committed before the backup began.
+- The real recipe-store image starts, applies its migrations, and finds recipes by similarity.
+
+#### Try first
+
+1. An outgoing network for rootless containers that can't reach the management port. Podman uses pasta, which gives a container a way to the host. This must hold with `--host` set to a Tailscale address too.
+2. A process of ours that shares a task's network, and passes on connections to the API and the databases, as the supervisor does for functions. This replaces the pause container of ECS.
+3. Pausing a task and copying its volumes from the separate backup command, which has the same problem of finding Podman as in milestone 10. Measure how long a volume of 1 GB takes.
+4. The three resources against a stub of the API. The provider compares the containers that it sent with those it gets back, and what it treats as equal is known only from its source.
+
+### 14. Moving recipe-store in
+
+Move recipe-store from Docker Compose, with a way back.
+
+- `python -m minicloud import-volume NAME FILE` creates a shared volume from a tar file, and keeps the owners of its files. It refuses to replace one that exists.
+- A guide for moving a web app from Docker Compose, with a complete configuration as an example. It says how to push an image and restore a database when Mini cloud runs in a virtual machine. Database ports are only on `127.0.0.1` there, and Docker refuses plain HTTP to any other address, so both go through SSH.
+
+| Data | How it moves |
+|---|---|
+| Database | `pg_dump` and `pg_restore`, because its files are from PostgreSQL 17 and Mini cloud runs 18 |
+| Photos | `import-volume` |
+| Tailscale sidecar | `import-volume`, so that it keeps its name. The old and new one must never run at once |
+
+Mini cloud stays in its virtual machine, which keeps its mistakes away from the rest of the host. That has 2 GiB of memory, and needs more: the smallest database alone may use 1 GiB, and services another. The host is short of memory too, so measure before choosing.
+
+**Done when:** recipe-store has run in Mini cloud for a week, at the same address as before, with all its recipes and photos. A backup made off-site has been restored on another machine, and recipe-store started from it. The old containers are then removed.
+
 ## Out of scope
 
-Hosting long-running services other than PostgreSQL, editing users, policies or functions in the console, dashboards and metrics, multiple machines, multiple accounts, HTTPS, presigned URLs, bucket policies and ACLs, versioning, encryption settings, policy conditions, managed policies, function versions and layers, warm containers, and languages other than Python.
+Virtual machines, services that need the machine's own network or its devices, editing users, policies or functions in the console, dashboards and metrics, multiple machines, multiple accounts, HTTPS, presigned URLs, bucket policies and ACLs, versioning, encryption settings, policy conditions, managed policies, function versions and layers, warm containers, and languages other than Python.
 
 For databases: other engines, Aurora, snapshots, automated backups, point-in-time restore, read replicas, Multi-AZ, parameter and option groups, subnet and security groups, IAM database authentication, Secrets Manager, TLS, encryption settings, tags, maintenance windows, major version upgrades, connections from other machines, also through Tailscale, and databases in the console.
+
+For parameters, images and services: Secrets Manager, encryption keys, versions and labels of parameters, `StringList`, image scanning, immutable tags, lifecycle and repository policies, images for other processors, Fargate, more than one task for a service, rolling and blue/green deployments, circuit breakers, load balancers, service discovery, autoscaling, RunTask, ECS Exec, roles for tasks, the network modes `bridge` and `host`, devices, health checks, dependencies between containers, limits on open files, publishing ports, bind mounts, added capabilities, privileged containers, GPUs, CloudWatch Logs, tags, and starting or changing services in the console.
 
 An unsupported operation or setting returns an error. It never silently succeeds.
 
@@ -276,7 +416,7 @@ An unsupported operation or setting returns an error. It never silently succeeds
 - The configured admin is not an IAM user, and may do everything. IAM requests that leave out `UserName` mean the caller, so from the admin they get a `ValidationError`. AWS answers them for the account's root user.
 - Users and roles have no paths other than `/`, tags, permissions boundaries, descriptions or session durations other than the default of an hour. Access keys are always active. Asking for any of these returns `NotImplemented`, which is not an IAM error in AWS.
 - User, role and policy names must be given in the case they were created with. AWS doesn't say whether it finds them in another case.
-- A role can be trusted only by `lambda.amazonaws.com` and `scheduler.amazonaws.com`, because nothing else can use one. Any other trust policy is refused as malformed.
+- A role can be trusted only by `lambda.amazonaws.com`, `scheduler.amazonaws.com` and, from milestone 13, `ecs-tasks.amazonaws.com`, because nothing else can use one. Any other trust policy is refused as malformed.
 - Valid policies that use `Condition`, `NotAction`, `NotResource` or a policy variable, such as `${aws:username}`, are refused as malformed.
 - A wildcard in a policy's ARN never matches past a colon, except in the last part of the ARN. AWS says that one at the end of any part can. That would let a key in one bucket be named so that it matches a policy meant for another.
 - PutObject checks a SHA-256 checksum, but GetObject and HeadObject don't return it later, as they do a CRC32. Other operations don't accept one.
@@ -315,9 +455,23 @@ For databases:
 - A stopped instance stays stopped. AWS starts it again after seven days.
 - Connections aren't encrypted. RDS requires TLS by default from PostgreSQL 15.
 - An instance has no `DBSubnetGroup`, security groups, parameter groups or tags in answers, because they don't exist here.
-- The master user isn't a member of `rds_superuser`, which doesn't exist here. It can create databases and roles, and install only the extensions that PostgreSQL trusts.
+- The master user isn't a member of `rds_superuser`, which doesn't exist here. It can create databases and roles, and install only `vector` and the extensions that PostgreSQL trusts.
 - Restarting Mini cloud restarts every database.
 - CreateDBInstance is authorised only on the instance, not on parameter, option or subnet groups.
+
+For parameters, images and services:
+
+- A `SecureString` isn't encrypted on the disk, like the secret keys of users. Its `KeyId` in answers is `alias/aws/ssm`, but there is no such key.
+- The address of a repository is `127.0.0.1:9000/NAME`, or whatever `--host` and `--port` say. In AWS it is on `amazonaws.com`, and uses HTTPS. Docker accepts plain HTTP only from `127.0.0.0/8`. For any other address, it must be told to.
+- `awsvpc` tasks have no network interface, subnets or security groups. AWS requires a `networkConfiguration` for them. Here it is refused, because it would have no effect.
+- A task definition must name its network mode. AWS's default is `bridge`, which doesn't exist here.
+- `deploymentConfiguration` must ask for a minimum of 0% and a maximum of 100%. AWS's defaults, 100% and 200%, start the new task before stopping the old one.
+- A task that can't start because of the memory limit waits, and an event of the service says why.
+- `memory` is required for each container. AWS also accepts `memoryReservation`, or a limit for the whole task.
+- Tasks have no role of their own, so `taskRoleArn` is refused. A program that uses the API needs a user's access key, as a secret.
+- A shared volume belongs to the whole machine, as on an EC2 instance. No API lists or deletes them, so there is a command for it.
+- Restarting Mini cloud restarts every service.
+- `wait_for_steady_state` isn't supported in `aws_ecs_service`. It needs ListServiceDeployments and DescribeServiceDeployments.
 
 ## Facts to build on
 
@@ -363,6 +517,23 @@ For databases, from the source of version 6.75.0 of the `hashicorp/aws` provider
 - `EngineVersion` in answers is the full version, such as `18.1`. The provider then sees no difference from `18`.
 - After creating or changing an instance, it waits a minute, and then for the status `available` three times in a row, 10 seconds apart. It accepts `storage-full` while it waits, but gives up on `stopped` and `failed`.
 - After deleting one, it gives up on the status `stopped`, `failed` or `rebooting`. So the status must be `deleting` as soon as DeleteDBInstance has answered.
+
+For parameters, images and services, from the service descriptions in `boto3` and the documentation of AWS and Docker. None has been tried against real AWS:
+
+- All three APIs are JSON 1.1 over POST, with the operation in `X-Amz-Target`. The prefixes are `AmazonSSM`, `AmazonEC2ContainerRegistry_V20150921` and `AmazonEC2ContainerServiceV20141113`.
+- ECS reads secrets only when a task starts. A changed one needs a new deployment.
+- ECS uses the health check in the task definition, and ignores one in the image.
+- The password from GetAuthorizationToken is for the user name `AWS`, and is valid for 12 hours.
+
+For the same, from the source of version 6.75.0 of the `hashicorp/aws` provider. None of this has been observed yet:
+
+- `aws_ecs_service` always sends `clientToken`, `deploymentConfiguration`, `desiredCount`, `enableECSManagedTags`, `enableExecuteCommand` and `schedulingStrategy`. The defaults for the percentages are AWS's, so every configuration has to set `deployment_minimum_healthy_percent = 0` and `deployment_maximum_percent = 100`. The default for `desired_count` is 0.
+- To delete a service, it first sets the desired count to 0. Afterwards it waits for the status `INACTIVE`, so a deleted service must stay visible for a while.
+- A missing service is an answer with a failure whose reason is `MISSING`, not an error.
+- After creating a cluster, it waits 10 seconds, and then for the status `ACTIVE`.
+- Every change to a task definition registers a new one and deregisters the old.
+- `aws_ssm_parameter` always sends `AllowedPattern`, which is empty if left out, and `Overwrite`. It reads the value with `WithDecryption`, and then the rest with DescribeParameters.
+- `aws_ecr_repository` always sends `imageTagMutability`.
 
 ## Decisions made
 
@@ -438,3 +609,18 @@ For databases, before any of it was built:
 - **A limit on total memory**, set with `--max-database-memory` and 2 GiB by default. Beyond it, creating, starting or enlarging an instance returns `InsufficientDBInstanceCapacity`.
 - **A nearly full disk stops databases** before it is completely full, with the status `storage-full`. Making them read-only isn't enough, because any client can turn that off.
 - **A database that keeps crashing** is restarted with increasing delays. After five failures in a row its status is `failed`. Its files are kept, and it is tried again when the server next starts.
+- **pgvector is part of the database image, and marked as trusted** in its control file. That is PostgreSQL's own way to let someone who isn't a superuser install an extension. RDS uses `rds_superuser` instead.
+
+For parameters, images and services, before any of it was built:
+
+- **ECS, not EC2.** recipe-store is a container already. EC2's API comes with networks, subnets, security groups, disks and images, all of which the provider reads, and the server would need control over virtual machines, which through libvirt amounts to root.
+- **Rootless Podman here too**, for the same reasons as functions and databases.
+- **Only services that suit it.** Home Assistant, UpSnap and Omada were considered, and stay outside. The [gap analysis](#gap-analysis-running-this-machines-services) says why. Taking them in would mean giving containers the machine's own network, which breaks the isolation that everything else here relies on.
+- **Parameter Store, not Secrets Manager.** ECS accepts both. Parameter Store's API is smaller, and also holds settings that aren't secret.
+- **A registry of our own, not GitHub's.** Otherwise, deploying a program built on this machine needs the internet and an account elsewhere. It is also the part that could most easily be left out: recipe-store is the only service that needs it.
+- **Tailscale stays a sidecar**, as it is today. It gives each service a name and a certificate, so Mini cloud needs neither HTTPS nor a load balancer. Its configuration file is written by the container's command from an environment variable, because there are no bind mounts.
+- **Services stop and start with the server**, like databases. `TimeoutStopSec` must allow for the longest `stopTimeout`.
+- **Volumes are copied while their task is paused.** No program can write in the meantime, so the copy is what the disk would hold after a power cut, from which SQLite recovers. Stopping the service would interrupt it for longer.
+- **An image is looked up only for a new deployment.** With tags such as `latest`, a restart could otherwise change the version by surprise, or fail while the internet is down.
+- **Logs: the last 1 MB of each container**, in the console only, with the same permissions as those of functions. The log group is `/ecs/FAMILY`.
+- **No bind mounts, added capabilities or privileged containers.** Each would let whoever may register a task definition go around the other limits.
