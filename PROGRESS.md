@@ -19,7 +19,7 @@ history. Keep this file short: replace what is out of date, don't add a diary.
 | 10. Databases | Done, reviewed and merged into `main` |
 | 11. Parameters | Done, reviewed and merged into `main` |
 | 12. Image registry | Done, reviewed and merged into `main` |
-| 13. Services | Specified in `SPEC.md`, not started |
+| 13. Services | Started. The questions under "Try first" are answered in `SPEC.md` |
 | 14. Moving recipe-store in | Specified in `SPEC.md`, not started |
 
 ## Next step

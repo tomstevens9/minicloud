@@ -353,12 +353,14 @@ Run containers that keep running, through part of the ECS API. This milestone is
 - A backup taken while a container writes to SQLite in its volume restores to a volume where SQLite finds no damage, and every transaction committed before the backup began.
 - The real recipe-store image starts, applies its migrations, and finds recipes by similarity.
 
-#### Try first
+#### Tried first
 
-1. An outgoing network for rootless containers that can't reach the management port. Podman uses pasta, which gives a container a way to the host. This must hold with `--host` set to a Tailscale address too.
-2. A process of ours that shares a task's network, and passes on connections to the API and the databases, as the supervisor does for functions. This replaces the pause container of ECS.
-3. Pausing a task and copying its volumes from the separate backup command, which has the same problem of finding Podman as in milestone 10. Measure how long a volume of 1 GB takes.
-4. The three resources against a stub of the API. The provider compares the containers that it sent with those it gets back, and what it treats as equal is known only from its source.
+On 27 December 2026, with Podman 5.7.0, pasta of 20 January 2026 and version 6.75.0 of the provider:
+
+1. **The management port.** With pasta's options `--map-host-loopback none` and `--map-guest-addr none`, a container can't reach the machine's `127.0.0.1`, but still reaches its other addresses, such as Tailscale's. An `unreachable` route for each of them in the task's network stops that, for IPv4 addresses written as IPv6 too, and the internet still works. The containers of the task can't remove the route, because they don't have the capability `NET_ADMIN`.
+2. **A shared network.** A container of ours holds the network of a task. It sets those routes, for which it alone has `NET_ADMIN`, and passes on connections to ports on `127.0.0.1` through Unix sockets. The others join with `--network=container:NAME`.
+3. **Volumes.** Copying 1 GB took 1.2 seconds on ext4, while a program that was writing to SQLite was stopped with SIGSTOP. SQLite found no damage in the copy. `podman pause` works only for a container that has a control group.
+4. **The provider.** With both tools, a second `plan` shows no changes if the API returns the containers and volumes as they were sent.
 
 ### 14. Moving recipe-store in
 
@@ -524,6 +526,7 @@ For parameters, images and services, from the service descriptions in `boto3` an
 
 For the same, from the source of version 6.75.0 of the `hashicorp/aws` provider. None of this has been observed yet:
 
+- For ECS, it also sends `configuredAtLaunch` (false) for each volume, empty lists of `capacityProviderStrategy` and `vpcLatticeConfigurations` with CreateService, and `include` with `TAGS`, `CONFIGURATIONS` and `SETTINGS` when it describes something.
 - `aws_ecs_service` always sends `clientToken`, `deploymentConfiguration`, `desiredCount`, `enableECSManagedTags`, `enableExecuteCommand` and `schedulingStrategy`. The defaults for the percentages are AWS's, so every configuration has to set `deployment_minimum_healthy_percent = 0` and `deployment_maximum_percent = 100`. The default for `desired_count` is 0.
 - To delete a service, it first sets the desired count to 0. Afterwards it waits for the status `INACTIVE`, so a deleted service must stay visible for a while.
 - A missing service is an answer with a failure whose reason is `MISSING`, not an error.
