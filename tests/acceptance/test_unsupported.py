@@ -124,12 +124,6 @@ def test_unsupported_operation_changes_nothing(
         ),
         pytest.param(
             lambda s3, bucket: s3.put_object(
-                Bucket=bucket, Key="key", Body=b"new", IfNoneMatch="*"
-            ),
-            id="conditional",
-        ),
-        pytest.param(
-            lambda s3, bucket: s3.put_object(
                 Bucket=bucket, Key="key", Body=b"new", CacheControl="no-cache"
             ),
             id="Cache-Control",

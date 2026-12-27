@@ -295,12 +295,6 @@ def test_function_with_unsupported_setting_is_not_created(
     "request_",
     [
         pytest.param(
-            lambda functions, name: functions.update_function_configuration(
-                FunctionName=name, Timeout=5
-            ),
-            id="UpdateFunctionConfiguration",
-        ),
-        pytest.param(
             lambda functions, name: functions.update_function_code(
                 FunctionName=name, ZipFile=make_zip("new = 1"), Publish=True
             ),

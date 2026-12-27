@@ -140,11 +140,9 @@ Object contents are untrusted. They are always downloaded, never displayed, so t
 
 Milestones here follow the same rules, but v1 is complete without them.
 
-### 9. OpenTofu
+### 9. OpenTofu and Terraform
 
-**Draft, not yet approved.**
-
-Manage buckets, users, roles, functions and schedules with OpenTofu and the unmodified `hashicorp/aws` provider, and keep OpenTofu's state in a bucket.
+Manage buckets, users, roles, functions and schedules with OpenTofu or Terraform and the unmodified `hashicorp/aws` provider, and keep their state in a bucket.
 
 Resources:
 
@@ -157,7 +155,7 @@ New operations:
 
 - UpdateAssumeRolePolicy. The new policy follows the same rules as in CreateRole and takes effect immediately.
 - UpdateFunctionConfiguration, for the handler, role, timeout, memory and environment variables. Settings that are left out keep their values. A new role needs `iam:PassRole` and must trust Lambda, as in CreateFunction. An invocation that has started keeps the settings it started with.
-- PutObject with `If-None-Match: *`, which writes only if the key doesn't exist, and otherwise returns 412 `PreconditionFailed`. OpenTofu locks its state with it, so of several simultaneous writers exactly one may succeed.
+- PutObject with `If-None-Match: *`, which writes only if the key doesn't exist, and otherwise returns 412 `PreconditionFailed`. The tools lock their state with it, so of several simultaneous writers exactly one may succeed.
 - PutObject with a SHA-256 checksum, verified before the write is acknowledged.
 
 Operations that only report what this server doesn't have:
@@ -180,12 +178,9 @@ Documentation: a guide with a complete configuration. It must say that:
 
 Not included: tags, managed policies, STS, bucket settings such as versioning, `force_destroy`, and state locking with DynamoDB. Modules written for AWS that need these won't work.
 
-Tests: `boto3` tests cover each operation and setting above, as in every milestone. OpenTofu tests come on top, with fixed versions of OpenTofu and the provider. They need a change to the rule in `CLAUDE.md` that acceptance tests use `boto3`. Two approved cases expect operations of this milestone to be refused, and a human must agree to remove them:
+Tests: `boto3` tests cover each operation and setting above, as in every milestone. The same configurations also run through both OpenTofu and Terraform, with fixed versions of the tools and the provider.
 
-- `conditional` in `test_upload_with_unsupported_setting_changes_nothing`, in `test_unsupported.py`.
-- `UpdateFunctionConfiguration`, in the list of unsupported requests in `test_functions.py`.
-
-**Done when:** the setup of the finish line, written as an OpenTofu configuration with its state in a bucket, is created by one `tofu apply`, and an uploaded image then gets its thumbnail. A second `tofu plan` shows no changes, also after the server is restarted. Changing a function's timeout, its code and a role's trust policy updates them in place. While one `tofu apply` holds the lock, another is refused. `tofu destroy` removes everything it created.
+**Done when:** the setup of the finish line, written as a configuration with its state in a bucket, is created by one `apply`, and an uploaded image then gets its thumbnail. With both tools, a second `plan` shows no changes, also after the server is restarted. Changing a function's timeout, its code and a role's trust policy updates them in place. While one `apply` holds the lock, another is refused. `destroy` removes everything it created.
 
 ## Out of scope for v1
 

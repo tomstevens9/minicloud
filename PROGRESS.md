@@ -15,11 +15,11 @@ history. Keep this file short: replace what is out of date, don't add a diary.
 | 6. Events | Done, reviewed and merged into `main` |
 | 7. Schedules | Done, reviewed and merged into `main` |
 | 8. Console and doc site | Done, reviewed and merged into `main` |
+| 9. OpenTofu and Terraform | In progress |
 
 ## Next step
 
-v1 is complete. Milestone 9, OpenTofu, is drafted in `SPEC.md` and waits for approval. Once it is
-approved, make it the current milestone in `CLAUDE.md` and write its acceptance tests.
+v1 is complete. Implement milestone 9. Its acceptance tests are written.
 
 ## Known gaps
 

@@ -26,10 +26,10 @@ workflows: ## Security mistakes in GitHub Actions
 test:
 	@$(UV) pytest
 
-unit: ## Everything but the boto3 tests
+unit: ## Everything but the acceptance tests
 	@$(UV) pytest tests/unit
 
-acceptance: ## Only the boto3 tests
+acceptance: ## Only the tests with real clients
 	@$(UV) pytest tests/acceptance
 
 docs: ## Build the doc site in the directory site
