@@ -74,6 +74,7 @@ from concurrent.futures import Future, ThreadPoolExecutor
 from contextlib import AbstractContextManager, contextmanager
 from dataclasses import dataclass, replace
 from importlib.metadata import version
+from ipaddress import IPv4Address
 from pathlib import Path
 from types import MappingProxyType
 from typing import Any
@@ -821,6 +822,7 @@ class Installation:
         max_database_memory: int | None = None,
         unused_layer_delay: int | None = None,
         max_service_memory: int | None = None,
+        everywhere: bool = False,
     ) -> AbstractContextManager[Server]:
         """Start a server on this data directory, and stop it when the block ends.
 
@@ -829,7 +831,8 @@ class Installation:
         `retry_delay` seconds after the first fails, and the third after twice as long again. The
         doc site is in `docs_dir`. Running databases may have `max_database_memory` MiB in total.
         Layers that no image uses are removed `unused_layer_delay` seconds after the last push.
-        The containers of running services may have `max_service_memory` MiB in total.
+        The containers of running services may have `max_service_memory` MiB in total. With
+        `everywhere`, the server listens on every address of the machine, not only on 127.0.0.1.
         """
         settings = {} if region is None else {"MINICLOUD_REGION": region}
         options = {
@@ -840,6 +843,7 @@ class Installation:
             "--max-database-memory": max_database_memory,
             "--unused-layer-delay": unused_layer_delay,
             "--max-service-memory": max_service_memory,
+            "--host": IPv4Address(0) if everywhere else None,
         }
         arguments = []
         for name, value in options.items():
@@ -1070,10 +1074,25 @@ def database(database_server: Server) -> Iterator[Database]:
 
 def _remove_data(data_dir: Path) -> None:
     """pytest keeps temporary directories from recent runs, and these can hold a gigabyte."""
-    # The files of databases belong to users that only Podman can act for.
-    if any((data_dir / "databases").glob("*/*")):
-        run_podman("unshare", "rm", "-rf", str(data_dir / "databases"))
+    # The files of databases and volumes belong to users that only Podman can act for.
+    for component in ("databases", "services"):
+        if any((data_dir / component).glob("*/*")):
+            run_podman("unshare", "rm", "-rf", str(data_dir / component))
     shutil.rmtree(data_dir)
+
+
+@pytest.fixture(scope="session")
+def podman() -> Callable[..., str]:
+    """Runs a command of Podman that must succeed, and returns what it prints."""
+    return run_podman
+
+
+@pytest.fixture(scope="session")
+def runtime_image(function_runtime: None) -> str:
+    """The name of the image that functions run in, which has Python."""
+    listing = run_podman("images", "--format={{.Repository}}:{{.Tag}}")
+    [name] = [line for line in listing.splitlines() if "minicloud-python" in line]
+    return name
 
 
 @pytest.fixture(scope="session")
