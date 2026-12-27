@@ -7,7 +7,7 @@ import asyncio
 import os
 import shutil
 from asyncio.subprocess import DEVNULL, PIPE, Process
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from contextlib import suppress
 from dataclasses import dataclass
 from pathlib import Path
@@ -111,6 +111,39 @@ async def start(arguments: Sequence[str], *, stdin: int = DEVNULL) -> Process:
     except OSError as error:
         # Such as when there is too little memory, or too many files are open.
         raise PodmanUnavailable(f"Podman could not be started: {error}") from error
+
+
+async def act_as_container(
+    arguments: Sequence[str], storage: Path, write: Callable[[bytes], object] | None = None
+) -> int:
+    """Run a command that may use the files of containers, wherever this process was started.
+
+    `write` gets its output. Returns its exit status.
+
+    It is for commands other than the server, which may not have the environment that Podman needs
+    to find its own containers. This has nothing to do with them, and `storage` can be any new
+    directory. `unshare` can't do the same, because Ubuntu lets only certain programs.
+    """
+    own = [f"--root={storage.absolute() / 'root'}", f"--runroot={storage.absolute() / 'run'}"]
+    process = await asyncio.create_subprocess_exec(
+        program(),
+        *(*own, "unshare", *arguments),
+        stdin=DEVNULL,
+        stdout=PIPE,
+        env={"PATH": os.environ["PATH"]},
+        cwd="/",
+    )
+    try:
+        output = _opened(process.stdout)
+        while data := await output.read(_CHUNK):
+            if write:
+                write(data)
+        return await process.wait()
+    except BaseException:
+        if process.returncode is None:
+            process.kill()
+        await process.wait()
+        raise
 
 
 def mount(source: Path, target: str, *, writable: bool = False) -> str:

@@ -4,13 +4,16 @@ import asyncio
 import hashlib
 import json
 import logging
-from collections.abc import Awaitable, Callable, Mapping, Sequence
+from asyncio.subprocess import Process
+from collections.abc import AsyncIterator, Awaitable, Callable, Mapping, Sequence
+from contextlib import asynccontextmanager
 from pathlib import Path
 
 from starlette.concurrency import run_in_threadpool
 
 from minicloud.identity import ACCOUNT, Identity
 from minicloud.identity import Service as Trusted
+from minicloud.live_copy import CopyServer
 from minicloud.parameters import Parameters
 from minicloud.podman import PodmanUnavailable
 from minicloud.services.containers import Containers, Images, Outside, name_prefix, remove_secrets
@@ -26,6 +29,7 @@ from minicloud.services.models import (
     Status,
     Task,
 )
+from minicloud.services.snapshot import FilesLock
 from minicloud.services.store import Store
 from minicloud.services.volumes import Volumes
 
@@ -33,6 +37,7 @@ _log = logging.getLogger("minicloud.services")
 
 # Longer than anything that a request waits for here takes.
 _PATIENCE = 10
+_LOOK_AGAIN_AFTER = 0.5
 
 
 class Services:
@@ -70,6 +75,8 @@ class Services:
             read_secrets=self._read_secrets,
             reserve=self._reserve,
         )
+        self._files = FilesLock(directory)
+        self._copies = CopyServer(directory, self._copy_volume)
         self._keepers: dict[str, Keeper] = {}
         self._loop: asyncio.AbstractEventLoop | None = None
         self._beginning: asyncio.Task[None] | None = None
@@ -86,6 +93,10 @@ class Services:
     async def _begin(self, databases_started: Callable[[], Awaitable[None]]) -> None:
         await databases_started()
         self._volumes.prepare()
+        # A backup that began while no server was running copies the volumes itself.
+        while not self._files.take():
+            await asyncio.sleep(_LOOK_AGAIN_AFTER)
+        await self._copies.start()
         services = await run_in_threadpool(self._store.all_services)
         try:
             if services:
@@ -106,6 +117,7 @@ class Services:
     async def stop(self) -> None:
         """Stop every task. They start again with the server."""
         self._open = False
+        await self._copies.stop()
         if self._beginning:
             self._beginning.cancel()
             await asyncio.gather(self._beginning, return_exceptions=True)
@@ -113,6 +125,20 @@ class Services:
         for keeper in keepers:
             keeper.close()
         await asyncio.gather(*(keeper.wait_closed() for keeper in keepers))
+        self._files.release()
+
+    @asynccontextmanager
+    async def _copy_volume(self, name: str) -> AsyncIterator[Process | None]:
+        """Begin to copy a volume. Whatever uses it is paused until this ends."""
+        async with self._volumes.using([name]):
+            keepers = [keeper for keeper in self._keepers.values() if keeper.uses(name)]
+            try:
+                for keeper in keepers:
+                    await keeper.pause()
+                yield await self._volumes.copy(name)
+            finally:
+                for keeper in keepers:
+                    await keeper.resume()
 
     def _wake(self, service: Service) -> None:
         """Only on the event loop."""

@@ -106,7 +106,13 @@ class Containers:
         for more in (["--filter=label=minicloud.container"], []):
             found = (await podman("ps", "--all", "--quiet", *self._filters, *more)).split()
             if found:
-                await _remove(found, within=DEFAULT_STOP_TIMEOUT)
+                # A backup may have been running when the server was killed.
+                paused = ["ps", "--quiet", "--filter=status=paused", *self._filters]
+                if waiting := (await podman(*paused)).split():
+                    await podman("unpause", *waiting)
+                await podman("stop", "--ignore", *found)
+                # Images can ask for volumes of their own, which would otherwise be left.
+                await podman("rm", "--force", "--ignore", "--volumes", *found)
         await remove_secrets(self._name)
 
     async def start_network(self) -> "Network":
@@ -349,8 +355,3 @@ async def _follow(process: Process, log: Log) -> None:
 
     await asyncio.gather(read(process.stdout), read(process.stderr))
     await process.wait()
-
-
-async def _remove(names: Sequence[str], *, within: int) -> None:
-    # Images can ask for volumes of their own, which would otherwise be left.
-    await podman("rm", "--force", "--ignore", "--volumes", f"--time={within}", *names)

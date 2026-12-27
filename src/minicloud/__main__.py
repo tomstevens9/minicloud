@@ -5,6 +5,7 @@ python -m minicloud backup --data-dir DIR FILE
 python -m minicloud restore --data-dir DIR FILE
 python -m minicloud build-runtime
 python -m minicloud failed-events --data-dir DIR
+python -m minicloud remove-volume --data-dir DIR NAME
 """
 
 import asyncio
@@ -49,8 +50,9 @@ from minicloud.identity import AccessKey, Identity
 from minicloud.logs import configure_logging
 from minicloud.management import Management
 from minicloud.parameters import Parameters
+from minicloud.podman import PodmanUnavailable
 from minicloud.registry import Registry
-from minicloud.services import Outside, Services, ServicesUnavailable
+from minicloud.services import Outside, Services, ServicesError, ServicesUnavailable
 from minicloud.settings import (
     CopySettings,
     SettingsError,
@@ -58,6 +60,7 @@ from minicloud.settings import (
     load_copy_settings,
     load_failed_events_settings,
     load_settings,
+    load_volume_settings,
 )
 from minicloud.storage import DataDirectoryInUse, Storage
 
@@ -76,6 +79,8 @@ def main() -> None:
         _build_runtime(arguments[1:])
     elif arguments[:1] == ["failed-events"]:
         _print_failed_events(arguments[1:])
+    elif arguments[:1] == ["remove-volume"]:
+        _remove_volume(arguments[1:])
     else:
         _start(arguments)
 
@@ -92,7 +97,7 @@ def _copy(command: str, arguments: Sequence[str]) -> None:
             restore(settings.data_dir, settings.file)
     except NewerDataDirectory:
         sys.exit(f"minicloud: {settings.data_dir} was written by a newer version of minicloud")
-    except (BackupError, OSError, sqlite3.Error) as error:
+    except (BackupError, PodmanUnavailable, OSError, sqlite3.Error) as error:
         sys.exit(f"minicloud: {error}")
 
 
@@ -114,15 +119,23 @@ def _snapshots(settings: CopySettings) -> dict[str, Snapshot]:
 
     @contextmanager
     def of_databases(directory: Path, scratch: Path) -> Iterator[Mapping[str, tuple[Path, int]]]:
-        same_disk = directory.stat().st_dev == scratch.stat().st_dev
-        min_free = settings.min_free if same_disk else 0
-        with databases.snapshot(directory, scratch, min_free) as files:
+        with databases.snapshot(directory, scratch, to_leave(directory, scratch)) as files:
             yield files
+
+    @contextmanager
+    def of_services(directory: Path, scratch: Path) -> Iterator[Mapping[str, tuple[Path, int]]]:
+        with services.snapshot(directory, scratch, to_leave(directory, scratch)) as files:
+            yield files
+
+    def to_leave(directory: Path, scratch: Path) -> int:
+        same_disk = directory.stat().st_dev == scratch.stat().st_dev
+        return settings.min_free if same_disk else 0
 
     return {
         # First, because it takes the longest. Whatever else is stored in the meantime is in the
         # backup too, but a function's changes to a database and a bucket may not both be.
         "databases": of_databases,
+        "services": of_services,
         "storage": of_storage,
         "identity": identity.snapshot,
         "functions": functions.snapshot,
@@ -131,6 +144,16 @@ def _snapshots(settings: CopySettings) -> dict[str, Snapshot]:
         # After storage. See the documentation of events.snapshot.
         "events": of_events,
     }
+
+
+def _remove_volume(arguments: Sequence[str]) -> None:
+    data_dir, name = load_volume_settings(arguments)
+    try:
+        services.remove_volume(data_dir / "services", name)
+    except NewerDataDirectory:
+        sys.exit(f"minicloud: {data_dir} was written by a newer version of minicloud")
+    except (ServicesError, PodmanUnavailable, OSError, sqlite3.Error) as error:
+        sys.exit(f"minicloud: {error}")
 
 
 def _build_runtime(arguments: Sequence[str]) -> None:

@@ -11,12 +11,13 @@ The files belong to users of the containers, so only a container can change them
 
 import asyncio
 import hashlib
+from asyncio.subprocess import Process
 from collections import defaultdict
 from collections.abc import AsyncIterator, Iterable
 from contextlib import AsyncExitStack, asynccontextmanager
 from pathlib import Path
 
-from minicloud.podman import PodmanUnavailable, mount, podman, remove, run_container
+from minicloud.podman import PodmanUnavailable, mount, podman, remove, run_container, start
 from minicloud.services.image import IMAGE
 
 DATA = "data"
@@ -45,6 +46,17 @@ sync .
 """
 
 
+def copy_command(volume: Path) -> list[str] | None:
+    """What writes a tar file with the files of a volume. It has to run as the containers do."""
+    volume = volume.absolute()
+    if (volume / BACKUP).exists():
+        # No container has used it since it was restored.
+        return ["cat", str(volume / BACKUP)]
+    if not (volume / DATA).exists():
+        return None
+    return ["tar", "--create", "--numeric-owner", "--sparse", f"--directory={volume / DATA}", "."]
+
+
 class Volumes:
     def __init__(self, directory: Path, name: str) -> None:
         """`name` tells containers of this server from others."""
@@ -69,6 +81,11 @@ class Volumes:
     async def shared(self, name: str, image: str, path: str) -> Path:
         """The files of a volume that outlives tasks. The image is for a new one."""
         return await self._make(self._directory / SHARED / name, image, path)
+
+    async def copy(self, name: str) -> Process | None:
+        """Start a process that writes a tar file, unless there is nothing to copy."""
+        command = copy_command(self._directory / SHARED / name)
+        return await start(["unshare", *command]) if command else None
 
     async def scratch(self, task: str, name: str, image: str, path: str) -> Path:
         return await self._make(self._directory / _SCRATCH / task / name, image, path)

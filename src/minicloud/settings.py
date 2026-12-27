@@ -98,12 +98,26 @@ def load_failed_events_settings(arguments: Sequence[str]) -> Path:
     return data_dir
 
 
+def load_volume_settings(arguments: Sequence[str]) -> tuple[Path, str]:
+    """The data directory, and the name of the volume to remove."""
+    parser = argparse.ArgumentParser(
+        prog="minicloud remove-volume",
+        description="Remove a shared volume with everything in it. No service may be using it. The "
+        "server may be running. Run this as the server's user.",
+    )
+    parser.add_argument("--data-dir", type=Path, required=True, help="the server's data directory")
+    parser.add_argument("name", help="what task definitions call the volume")
+    options = parser.parse_args(arguments)
+    return options.data_dir, options.name
+
+
 def load_settings(arguments: Sequence[str], environment: Mapping[str, str]) -> Settings:
     parser = argparse.ArgumentParser(
         prog="minicloud",
         description="Start the server. To copy its data, see `backup --help` and `restore --help`. "
-        "To prepare it for functions and databases, see `build-runtime --help`. To see the events "
-        "that functions failed to handle, see `failed-events --help`.",
+        "To prepare it for containers, see `build-runtime --help`. To see the events "
+        "that functions failed to handle, see `failed-events --help`. To remove a volume, see "
+        "`remove-volume --help`.",
     )
     parser.add_argument("--data-dir", type=Path, required=True, help="where everything is stored")
     parser.add_argument("--host", default="127.0.0.1", help="address to listen on")

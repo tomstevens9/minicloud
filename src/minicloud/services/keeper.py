@@ -115,6 +115,19 @@ class Keeper:
     async def wait_closed(self) -> None:
         await self._loop
 
+    def uses(self, volume: str) -> bool:
+        """Only a shared one. The answer stays the same while Volumes.using() has the volume."""
+        return volume in self._volumes
+
+    async def pause(self) -> None:
+        await self._containers.pause(self._names())
+
+    async def resume(self) -> None:
+        await self._containers.resume(self._names())
+
+    def _names(self) -> list[str]:
+        return [container.name for container in self.current.containers] if self.current else []
+
     async def _run(self) -> None:
         failures = 0
         while not self._closing:

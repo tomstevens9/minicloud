@@ -1,19 +1,16 @@
 """What a backup contains of this component, whether or not a server is running."""
 
 import fcntl
-import io
-import shutil
 import tarfile
 import time
-from collections.abc import Buffer, Iterator
+from collections.abc import Iterator
 from contextlib import contextmanager
 from pathlib import Path
-from typing import IO
 
 from minicloud.database import copy_database
-from minicloud.databases.backups import ask_for_copy
 from minicloud.databases.container import BACKUP, DATA, LOCK
 from minicloud.databases.store import DATABASE, Goal, Record, Store, keep_only
+from minicloud.live_copy import Output, ask_for_copy
 
 # How long to wait for an instance that is starting or stopping.
 _PATIENCE = 300
@@ -60,7 +57,7 @@ def _copy_instance(directory: Path, record: Record, target: Path, min_free: int)
         except FileNotFoundError:
             return False
         with lock, target.open("wb") as file:
-            output = _Output(file, target, min_free)
+            output = Output(file, target, min_free)
             try:
                 # Whoever has this lock is using the files, which is PostgreSQL if it is running.
                 fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
@@ -82,7 +79,7 @@ def _copy_instance(directory: Path, record: Record, target: Path, min_free: int)
     )
 
 
-def _ask_server(directory: Path, record: Record, output: "_Output") -> bool:
+def _ask_server(directory: Path, record: Record, output: Output) -> bool:
     try:
         return ask_for_copy(directory, record.directory, output.write)
     except (ConnectionError, FileNotFoundError):
@@ -90,25 +87,7 @@ def _ask_server(directory: Path, record: Record, output: "_Output") -> bool:
         return False
 
 
-class _Output(io.RawIOBase):
-    """A file that stops growing before the disk is full."""
-
-    def __init__(self, file: IO[bytes], path: Path, min_free: int) -> None:
-        self._file = file
-        self._path = path
-        self._min_free = min_free
-
-    def write(self, data: Buffer) -> int:
-        size = memoryview(data).nbytes
-        if shutil.disk_usage(self._path).free - size < self._min_free:
-            raise OSError(
-                "there is not enough space for the backup"
-                + (f". {self._min_free} bytes must stay free for the server" * bool(self._min_free))
-            )
-        return self._file.write(data)
-
-
-def _copy_files(source: Path, output: _Output) -> None:
+def _copy_files(source: Path, output: Output) -> None:
     """Copy an instance that isn't running, as pg_basebackup would."""
     if (source / BACKUP).exists():
         # It hasn't been started since it was restored.

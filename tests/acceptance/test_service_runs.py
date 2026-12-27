@@ -136,8 +136,8 @@ time.sleep(1000)
 def test_scaling_to_none_and_deleting(create: Callable[..., Service], image: str) -> None:
     service = create(container(image))
     service.update(desiredCount=0)
-    wait_until(lambda: not service.containers(), "no container is left")
-    assert service.describe()["runningCount"] == 0
+    wait_until(lambda: service.describe()["runningCount"] == 0, "the task has stopped")
+    assert service.containers() == []
     service.update(desiredCount=1)
     service.wait_for_task()
     with pytest.raises(ClientError) as caught:
@@ -186,7 +186,23 @@ def test_missing_image(create: Callable[..., Service], server: Server) -> None:
     assert "CannotPullContainer" in stopped["stoppedReason"]
 
 
+def test_program_that_does_not_exist(create: Callable[..., Service], image: str) -> None:
+    service = create(container(image, entryPoint=["/missing"]), wait=False)
+    stopped = service.wait_for_stopped_task()
+    assert stopped["stopCode"] == "TaskFailedToStart"
+    assert "/missing" in stopped["stoppedReason"]
+
+
 # Volumes
+
+
+def test_path_of_a_volume_is_only_a_path(create: Callable[..., Service], image: str) -> None:
+    """Podman reads mounts as lists with commas, where another source could be hidden."""
+    path = "/data,source=/etc"
+    mounts = [{"sourceVolume": "data", "containerPath": path}]
+    service = create(container(image, mountPoints=mounts), volumes=[{"name": "data"}])
+    source = "import json, os, sys; print(json.dumps(os.listdir(sys.argv[1])))"
+    assert service.run(source, path) == []
 
 
 def test_volumes(create: Callable[..., Service], image: str) -> None:

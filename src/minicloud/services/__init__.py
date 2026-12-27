@@ -30,6 +30,7 @@ from minicloud.services.models import (
     Volume,
 )
 from minicloud.services.service import Services
+from minicloud.services.snapshot import remove_volume, snapshot
 
 __all__ = [
     "Cluster",
@@ -55,4 +56,6 @@ __all__ = [
     "TaskStatus",
     "Volume",
     "build_image",
+    "remove_volume",
+    "snapshot",
 ]

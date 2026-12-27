@@ -117,22 +117,22 @@ def test_service_that_was_stopped_stays_so(installation: Installation, writer: S
         assert writer.on(server).containers() == []
 
 
-def run(command: str, data_dir: Path, file: Path) -> None:
-    """Run a backup command as the operations guide does: without what Podman needs."""
+def run(command: str, data_dir: Path, argument: Path | str, status: int = 0) -> None:
+    """Run a command as the operations guide does: without what Podman needs."""
     environment = {
         name: value
         for name, value in os.environ.items()
         if name not in ("HOME", "XDG_RUNTIME_DIR", "TMPDIR")
     }
     result = subprocess.run(
-        [sys.executable, "-m", "minicloud", command, "--data-dir", data_dir, file],
+        [sys.executable, "-m", "minicloud", command, "--data-dir", data_dir, argument],
         capture_output=True,
         text=True,
         env=environment,
         cwd="/",
         timeout=120,
     )
-    assert result.returncode == 0, result.stderr
+    assert result.returncode == status, result.stderr
 
 
 @pytest.mark.parametrize("running", [True, False], ids=["running", "stopped"])
@@ -163,3 +163,30 @@ def test_backup(
             assert written(restored) >= count
     finally:
         podman("unshare", "rm", "-rf", str(copy))
+
+
+@pytest.mark.parametrize("running", [True, False], ids=["running", "stopped"])
+def test_remove_volume(installation: Installation, writer: Service, running: bool) -> None:
+    """Only a volume that no service uses can be removed."""
+    directory = installation.data_dir
+    with installation.run() as server:
+        service = writer.on(server)
+        service.wait_for_task()
+        run("remove-volume", directory, "data", status=1)
+        run("remove-volume", directory, "missing", status=1)
+        run("remove-volume", directory, "../volumes/data", status=1)
+        service.run("open('/data/marker', 'w'); print('null')")
+        service.update(desiredCount=0)
+        wait_until(lambda: not service.containers(), "no container is left")
+        if running:
+            run("remove-volume", directory, "data")
+    if not running:
+        run("remove-volume", directory, "data")
+    assert not list((directory / "services").glob("*/data"))
+    assert not list((directory / "services").glob("removed-*"))
+    with installation.run() as server:
+        service = writer.on(server)
+        service.update(desiredCount=1)
+        service.wait_for_task()
+        files = service.run("import json, os; print(json.dumps(os.listdir('/data')))")
+        assert "marker" not in files

@@ -18,6 +18,7 @@ from typing import Any
 from urllib.parse import quote_plus
 
 import pytest
+from idle_services import make_services
 
 from minicloud import events, storage
 from minicloud.__main__ import main
@@ -436,7 +437,8 @@ def test_backup_has_exactly_the_events_of_the_objects_in_it(
     setup.events().close()
     # A backup expects every component to have been used.
     Databases(setup.directory / "databases", tmp_path / "sockets", "home-1").close()
-    Parameters(setup.directory / "parameters", "home-1").close()
+    with closing(Parameters(setup.directory / "parameters", "home-1")) as parameters:
+        make_services(setup.directory, setup.identity, parameters).close()
     Registry(setup.directory / "registry", "home-1", "127.0.0.1:9000").close()
     setup.put("early")
     copied = 0

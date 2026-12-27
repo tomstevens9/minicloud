@@ -7,13 +7,14 @@ import logging
 import math
 import shutil
 import socket
-from collections.abc import Collection
+from asyncio.subprocess import Process
+from collections.abc import AsyncIterator, Collection
+from contextlib import asynccontextmanager
 from pathlib import Path
 
 from starlette.concurrency import run_in_threadpool
 
 from minicloud.databases import settings as limits
-from minicloud.databases.backups import BackupServer
 from minicloud.databases.container import Container
 from minicloud.databases.errors import (
     DatabasesUnavailable,
@@ -31,6 +32,7 @@ from minicloud.databases.relay import HOST, listen
 from minicloud.databases.scram import verifier
 from minicloud.databases.store import Goal, Record, Store
 from minicloud.identity import ACCOUNT
+from minicloud.live_copy import CopyServer
 from minicloud.podman import PodmanUnavailable
 
 _log = logging.getLogger("minicloud.databases")
@@ -75,7 +77,7 @@ class Databases:
         self._keepers: dict[str, Keeper] = {}
         # Held while deciding whether something may be done, and storing that it should be.
         self._deciding = asyncio.Lock()
-        self._backups = BackupServer(directory, self._find_running)
+        self._backups = CopyServer(directory, self._copy_running)
 
     def close(self) -> None:
         self._store.close()
@@ -332,8 +334,13 @@ class Databases:
                     continue
         raise InvalidSetting(f"Port {wanted} is already in use." if wanted else "No port is free.")
 
+    @asynccontextmanager
+    async def _copy_running(self, directory: str) -> AsyncIterator[Process | None]:
+        """Begin to back up an instance, if it can be while it runs."""
+        container = self._find_running(directory)
+        yield await container.back_up() if container else None
+
     def _find_running(self, directory: str) -> Container | None:
-        """The container of an instance that can be backed up while it runs."""
         for keeper in self._keepers.values():
             if keeper.container.directory.name == directory and keeper.status in (
                 Status.AVAILABLE,
