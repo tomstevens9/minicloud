@@ -176,7 +176,7 @@ def test_register_task_definition(ecs: ECSClient) -> None:
             "stopTimeout": 5,
             "user": "1000:1000",
             "workingDirectory": "/data",
-            "portMappings": [{"containerPort": 8000, "protocol": "tcp"}],
+            "portMappings": [{"containerPort": 8000, "hostPort": 8000, "protocol": "tcp"}],
         },
         {"name": "side", "image": "side", "essential": False, "memory": 64},
     ]
@@ -236,7 +236,7 @@ def test_revisions(ecs: ECSClient) -> None:
         {"memory": None},
         {"image": ""},
         {"environment": [{"value": "no name"}]},
-        {"secrets": [{"name": "KEY"}]},
+        {"secrets": [{"name": "KEY", "valueFrom": ""}]},
         {"mountPoints": [{"sourceVolume": "missing", "containerPath": "/data"}]},
         {"essential": False},
         {"stopTimeout": -1},

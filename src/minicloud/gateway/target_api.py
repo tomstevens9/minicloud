@@ -7,6 +7,7 @@ import json
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime
+from functools import partial
 from typing import Any
 
 from starlette.concurrency import run_in_threadpool
@@ -38,6 +39,8 @@ class TargetCall[C]:
     caller: AccessKey
     authorise: Callable[[str], None]
     """Refuses unless the caller may perform the operation on an ARN."""
+    authorise_action: Callable[[str, str], None]
+    """The same for another action, such as `iam:PassRole`."""
 
 
 @dataclass(frozen=True)
@@ -101,13 +104,14 @@ class TargetService[C]:
         refuse_unknown(given, operation.known)
         action = f"{self.name}:{name}"
 
-        def authorise(arn: str) -> None:
+        def authorise_action(action: str, arn: str) -> None:
             if not identity.is_allowed(caller, action, arn):
                 raise self.error(
                     "AccessDeniedException", f"You are not authorized to perform {action} on {arn}."
                 )
 
-        return operation.handle(TargetCall(component, given, caller, authorise))
+        authorise = partial(authorise_action, action)
+        return operation.handle(TargetCall(component, given, caller, authorise, authorise_action))
 
 
 def error_response(error: RequestError) -> Response:

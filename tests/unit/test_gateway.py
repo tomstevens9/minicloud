@@ -23,6 +23,7 @@ from minicloud.gateway.xml import parse
 from minicloud.identity import AccessKey, Identity
 from minicloud.parameters import Parameters
 from minicloud.registry import Registry
+from minicloud.services import Services
 from minicloud.storage import ObjectInfo, ObjectProperties, Storage
 
 ADMIN = AccessKey("admin", "secret")
@@ -60,6 +61,7 @@ def make_gateway(identity: Identity, storage: Storage) -> Iterator[Gateway]:
         events = Events(Path(directory, "events"), identity, storage, functions, REGION)
         parameters = Parameters(Path(directory, "parameters"), REGION)
         registry = Registry(Path(directory, "registry"), REGION, "127.0.0.1:9000")
+        services = Services(Path(directory, "services"), REGION)
         try:
             yield Gateway(
                 identity,
@@ -69,6 +71,7 @@ def make_gateway(identity: Identity, storage: Storage) -> Iterator[Gateway]:
                 databases,
                 parameters,
                 registry,
+                services,
                 REGION,
             )
         finally:
@@ -77,6 +80,7 @@ def make_gateway(identity: Identity, storage: Storage) -> Iterator[Gateway]:
             databases.close()
             parameters.close()
             registry.close()
+            services.close()
 
 
 def put(storage: Storage, *keys: str) -> None:

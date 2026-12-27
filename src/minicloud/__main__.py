@@ -41,6 +41,7 @@ from minicloud.logs import configure_logging
 from minicloud.management import Management
 from minicloud.parameters import Parameters
 from minicloud.registry import Registry
+from minicloud.services import Services
 from minicloud.settings import (
     CopySettings,
     SettingsError,
@@ -196,6 +197,7 @@ def _start(arguments: Sequence[str]) -> None:
                 settings.min_free,
                 settings.unused_layer_delay,
             )
+            running = Services(settings.data_dir / "services", settings.region)
             instances = Databases(
                 settings.data_dir / "databases",
                 runtime_dir / "databases",
@@ -233,7 +235,15 @@ def _start(arguments: Sequence[str]) -> None:
         ]
         management_socket = _listen(settings.host, settings.management_port)
         gateway = Gateway(
-            users, objects, code, queue.schedules, instances, values, images, settings.region
+            users,
+            objects,
+            code,
+            queue.schedules,
+            instances,
+            values,
+            images,
+            running,
+            settings.region,
         )
         management = Management(
             [
@@ -244,6 +254,7 @@ def _start(arguments: Sequence[str]) -> None:
                 instances.check,
                 values.check,
                 images.check,
+                running.check,
             ],
             Console(users, objects, code, queue, settings.region),
             DocSite(settings.docs_dir),
