@@ -57,6 +57,7 @@ from minicloud.identity import (
 )
 
 _PREFIX = "/2015-03-31/functions"
+_CODE_SIGNING = re.compile(r"/2020-06-30/functions/([^/]+)/code-signing-config")
 _LATEST = "$LATEST"
 _ARCHITECTURE = {"aarch64": "arm64"}.get(platform.machine(), platform.machine())
 
@@ -127,18 +128,7 @@ class _Operation:
 async def _create(call: _Call) -> Response:
     def create() -> Function:
         settings = _settings(call.parameters)
-        role = entity_arn(Kind.ROLE, settings.role)
-        # Before looking for it, so that a refusal doesn't reveal whether it exists.
-        if not call.identity.is_allowed(call.caller, "iam:PassRole", role):
-            raise LambdaError(
-                "AccessDeniedException", f"You are not authorized to perform iam:PassRole on {role}"
-            )
-        try:
-            call.identity.get_role_for(Service.LAMBDA, settings.role)
-        except EntityNotFound:
-            raise _invalid(
-                "The role defined for the function cannot be assumed by Lambda."
-            ) from None
+        _check_role(call, settings.role)
         code = call.parameters.get("Code")
         if not isinstance(code, dict):
             raise _invalid("Code is required.")
@@ -148,6 +138,20 @@ async def _create(call: _Call) -> Response:
         return call.functions.create(call.target.name, settings, _zip_file(code))
 
     return json_response(_describe(await run_in_threadpool(create), call.target.arn), 201)
+
+
+def _check_role(call: _Call, name: str) -> None:
+    """Whether the caller may give the role to a function, and Lambda may use it."""
+    role = entity_arn(Kind.ROLE, name)
+    # Before looking for it, so that a refusal doesn't reveal whether it exists.
+    if not call.identity.is_allowed(call.caller, "iam:PassRole", role):
+        raise LambdaError(
+            "AccessDeniedException", f"You are not authorized to perform iam:PassRole on {role}"
+        )
+    try:
+        call.identity.get_role_for(Service.LAMBDA, name)
+    except EntityNotFound:
+        raise _invalid("The role defined for the function cannot be assumed by Lambda.") from None
 
 
 async def _get(call: _Call) -> Response:
@@ -160,17 +164,32 @@ async def _get_configuration(call: _Call) -> Response:
     return json_response(_describe(function, call.target.arn))
 
 
-async def _list(call: _Call) -> Response:
+def _page_size(call: _Call) -> int:
     size = call.query.get("MaxItems", str(_MAX_PAGE))
     # The length limit avoids converting absurdly long numbers.
     if not (size.isascii() and size.isdecimal() and len(size) <= 10) or not (
         1 <= int(size) <= _MAX_PAGE_ASKED_FOR
     ):
         raise _invalid(f"MaxItems must be a whole number from 1 to {_MAX_PAGE_ASKED_FOR}.")
+    return min(int(size), _MAX_PAGE)
+
+
+async def _list_versions(call: _Call) -> Response:
+    """There is only the latest, so there is never a second page."""
+    _page_size(call)
+    function = await run_in_threadpool(call.functions.get, call.target.name)
+    return json_response({"Versions": [_describe(function, f"{call.target.arn}:{_LATEST}")]})
+
+
+async def _get_code_signing(call: _Call) -> Response:
+    function = await run_in_threadpool(call.functions.get, call.target.name)
+    return json_response({"FunctionName": function.name})
+
+
+async def _list(call: _Call) -> Response:
+    size = _page_size(call)
     page = await run_in_threadpool(
-        call.functions.list_functions,
-        after=call.query.get("Marker", ""),
-        limit=min(int(size), _MAX_PAGE),
+        call.functions.list_functions, after=call.query.get("Marker", ""), limit=size
     )
     prefix = call.target.arn
     result: dict[str, object] = {
@@ -184,6 +203,18 @@ async def _list(call: _Call) -> Response:
 async def _update_code(call: _Call) -> Response:
     def update() -> Function:
         return call.functions.update_code(call.target.name, _zip_file(call.parameters))
+
+    return json_response(_describe(await run_in_threadpool(update), call.target.arn))
+
+
+async def _update_configuration(call: _Call) -> Response:
+    def update() -> Function:
+        _check_runtime(call.parameters)
+        if call.parameters.get("Role") is not None:
+            _check_role(call, _role(call.parameters))
+        return call.functions.update_settings(
+            call.target.name, lambda current: _changed(current, call.parameters)
+        )
 
     return json_response(_describe(await run_in_threadpool(update), call.target.arn))
 
@@ -215,30 +246,26 @@ async def _invoke(call: _Call) -> Response:
 
 
 _NOTHING: tuple[object, ...] = (None, "", [], {})
+_SETTINGS = frozenset(
+    {"FunctionName", "Runtime", "Role", "Handler", "Timeout", "MemorySize", "Environment"}
+)
+# Lambda's defaults, for both creating a function and updating its configuration.
+_DEFAULTS: Mapping[str, tuple[object, ...]] = {
+    "Description": _NOTHING,
+    "Layers": _NOTHING,
+    "TracingConfig": ({"Mode": "PassThrough"},),
+    "VpcConfig": _NOTHING,
+}
 _CREATE = _Operation(
     "lambda:CreateFunction",
     _create,
-    parameters=frozenset(
-        {
-            "FunctionName",
-            "Runtime",
-            "Role",
-            "Handler",
-            "Code",
-            "Timeout",
-            "MemorySize",
-            "Environment",
-        }
-    ),
+    parameters=_SETTINGS | {"Code"},
     defaults={
+        **_DEFAULTS,
         "Architectures": ([_ARCHITECTURE],),
-        "Description": _NOTHING,
-        "Layers": _NOTHING,
         "PackageType": ("Zip",),
         "Publish": (False,),
         "Tags": _NOTHING,
-        "TracingConfig": ({"Mode": "PassThrough"},),
-        "VpcConfig": _NOTHING,
     },
     uploads_code=True,
 )
@@ -249,6 +276,21 @@ _OPERATIONS = {
     ("GET", ""): _Operation("lambda:GetFunction", _get, query=_QUALIFIER),
     ("GET", "configuration"): _Operation(
         "lambda:GetFunctionConfiguration", _get_configuration, query=_QUALIFIER
+    ),
+    ("PUT", "configuration"): _Operation(
+        "lambda:UpdateFunctionConfiguration",
+        _update_configuration,
+        # The name is in the path.
+        parameters=_SETTINGS - {"FunctionName"},
+        defaults=_DEFAULTS,
+    ),
+    ("GET", "versions"): _Operation(
+        "lambda:ListVersionsByFunction",
+        _list_versions,
+        query=frozenset({"Marker", "MaxItems"}),
+    ),
+    ("GET", "code-signing-config"): _Operation(
+        "lambda:GetFunctionCodeSigningConfig", _get_code_signing
     ),
     ("PUT", "code"): _Operation(
         "lambda:UpdateFunctionCode",
@@ -383,11 +425,17 @@ class LambdaApi:
 def _choose(method: str, raw_path: bytes) -> tuple[_Operation | None, str]:
     """The operation, and the function that the path names."""
     path = raw_path.decode("latin-1").rstrip("/")
+    signing = _CODE_SIGNING.fullmatch(path)
+    if signing:
+        return _OPERATIONS.get((method, "code-signing-config")), unquote(signing[1])
     if path == _PREFIX:
         return {"POST": _CREATE, "GET": _LIST}.get(method), ""
     if not path.startswith(f"{_PREFIX}/"):
         return None, ""
     reference, _, rest = path.removeprefix(f"{_PREFIX}/").partition("/")
+    if rest == "code-signing-config":
+        # It exists only under the newer prefix.
+        return None, ""
     return _OPERATIONS.get((method, rest)), unquote(reference)
 
 
@@ -441,30 +489,68 @@ def _refuse_unknown(
 
 
 def _settings(parameters: _Parameters) -> Settings:
+    """For a new function."""
+    _text(parameters, "Runtime")
+    _check_runtime(parameters)
+    return Settings(
+        _text(parameters, "Handler"),
+        _role(parameters),
+        _number(parameters, "Timeout", 3),
+        _number(parameters, "MemorySize", 128),
+        _variables(parameters),
+    )
+
+
+def _changed(current: Settings, parameters: _Parameters) -> Settings:
+    """The settings of a function, with those that the parameters mention replaced."""
+
+    def given(name: str) -> bool:
+        return parameters.get(name) is not None
+
+    return Settings(
+        _text(parameters, "Handler") if given("Handler") else current.handler,
+        _role(parameters) if given("Role") else current.role,
+        _number(parameters, "Timeout", current.timeout),
+        _number(parameters, "MemorySize", current.memory),
+        _variables(parameters) if given("Environment") else current.environment,
+    )
+
+
+def _check_runtime(parameters: _Parameters) -> None:
+    if parameters.get("Runtime") is None:
+        return
     runtime = _text(parameters, "Runtime")
     if runtime != RUNTIME:
         if _OTHER_RUNTIMES.fullmatch(runtime):
             raise LambdaError("NotImplemented", f"The only Runtime implemented is {RUNTIME}.")
         raise _invalid(f"Runtime must be {RUNTIME}.")
+
+
+def _role(parameters: _Parameters) -> str:
+    """The name of the role that the parameters mention."""
     prefix = entity_arn(Kind.ROLE, "")
     role = _text(parameters, "Role")
     if not role.startswith(prefix) or role == prefix:
         raise _invalid(f"Role must be an ARN that starts with {prefix}")
-    environment = parameters.get("Environment") or {}
+    return role.removeprefix(prefix)
+
+
+def _variables(parameters: _Parameters) -> Mapping[str, str]:
+    # Only null is as good as nothing. Taking an empty list or string for an empty object would let
+    # a malformed update remove every variable.
+    environment = parameters.get("Environment")
+    if environment is None:
+        return {}
     if not isinstance(environment, dict) or environment.keys() - {"Variables"}:
         raise _invalid("Environment may contain only Variables.")
-    variables = environment.get("Variables") or {}
+    variables = environment.get("Variables")
+    if variables is None:
+        return {}
     if not isinstance(variables, dict) or not all(
         isinstance(value, str) for value in variables.values()
     ):
         raise _invalid("The values of environment variables must be strings.")
-    return Settings(
-        _text(parameters, "Handler"),
-        role.removeprefix(prefix),
-        _number(parameters, "Timeout", 3),
-        _number(parameters, "MemorySize", 128),
-        variables,
-    )
+    return variables
 
 
 def _zip_file(parameters: _Parameters) -> bytes:

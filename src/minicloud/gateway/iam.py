@@ -5,7 +5,7 @@ https://docs.aws.amazon.com/IAM/latest/APIReference/API_Operations.html
 
 import hashlib
 from collections.abc import Callable, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from urllib.parse import parse_qsl, quote
 
@@ -94,6 +94,8 @@ class _Operation:
     handle: Callable[[_Call], Result]
     required: frozenset[str] = frozenset()
     optional: frozenset[str] = frozenset()
+    defaults: Mapping[str, str] = field(default_factory=dict)
+    """Parameters that may only have this value, which asks for what happens anyway."""
     names_owner: bool = True
     """Whether it is about one user or role, named by UserName or RoleName."""
     defaults_to_caller: bool = False
@@ -110,6 +112,11 @@ def _create_user(call: _Call) -> Result:
 def _create_role(call: _Call) -> Result:
     role = call.identity.create_role(call.name, call.parameters["AssumeRolePolicyDocument"])
     return [("Role", _describe(role))]
+
+
+def _update_trust_policy(call: _Call) -> Result:
+    call.identity.update_trust_policy(call.name, call.parameters["PolicyDocument"])
+    return []
 
 
 def _get_user(call: _Call) -> Result:
@@ -158,6 +165,17 @@ def _delete_access_key(call: _Call) -> Result:
     return []
 
 
+def _nothing(kind: Kind, name: str) -> _Operation:
+    """An operation that lists something that users and roles never have here."""
+
+    def list_(call: _Call) -> Result:
+        call.page()
+        call.identity.get_entity(kind, call.name)
+        return [(name, []), ("IsTruncated", "false")]
+
+    return _Operation(kind, list_, optional=_PAGING)
+
+
 def _policy_operations(kind: Kind, prefix: str) -> dict[str, _Operation]:
     """The four operations on inline policies, which are the same for users and roles."""
 
@@ -194,8 +212,12 @@ def _policy_operations(kind: Kind, prefix: str) -> dict[str, _Operation]:
     }
 
 
+_DEFAULT_PATH = {"Path": "/"}
+_MAX_SESSION = "3600"
+"""In seconds. AWS's default."""
+
 _OPERATIONS = {
-    "CreateUser": _Operation(Kind.USER, _create_user),
+    "CreateUser": _Operation(Kind.USER, _create_user, defaults=_DEFAULT_PATH),
     "GetUser": _Operation(Kind.USER, _get_user, defaults_to_caller=True),
     "ListUsers": _Operation(Kind.USER, _list_users, optional=_PAGING, names_owner=False),
     "DeleteUser": _Operation(Kind.USER, _delete_user),
@@ -210,11 +232,20 @@ _OPERATIONS = {
         defaults_to_caller=True,
     ),
     "CreateRole": _Operation(
-        Kind.ROLE, _create_role, required=frozenset({"AssumeRolePolicyDocument"})
+        Kind.ROLE,
+        _create_role,
+        required=frozenset({"AssumeRolePolicyDocument"}),
+        defaults={**_DEFAULT_PATH, "MaxSessionDuration": _MAX_SESSION},
     ),
     "GetRole": _Operation(Kind.ROLE, _get_role),
     "ListRoles": _Operation(Kind.ROLE, _list_roles, optional=_PAGING, names_owner=False),
+    "UpdateAssumeRolePolicy": _Operation(
+        Kind.ROLE, _update_trust_policy, required=frozenset({"PolicyDocument"})
+    ),
     "DeleteRole": _Operation(Kind.ROLE, _delete_role),
+    "ListAttachedRolePolicies": _nothing(Kind.ROLE, "AttachedPolicies"),
+    "ListInstanceProfilesForRole": _nothing(Kind.ROLE, "InstanceProfiles"),
+    "ListGroupsForUser": _nothing(Kind.USER, "Groups"),
     **_policy_operations(Kind.USER, "User"),
     **_policy_operations(Kind.ROLE, "Role"),
 }
@@ -309,9 +340,16 @@ def _perform(
     known = operation.required | operation.optional
     if operation.names_owner:
         known |= {owner}
-    unknown = sorted(parameters.keys() - known)
+    unknown = sorted(
+        name
+        for name in parameters.keys() - known
+        if name not in operation.defaults or parameters[name] != operation.defaults[name]
+    )
     if unknown:
-        raise IAMError("NotImplemented", f"The parameter {unknown[0]!a} is not implemented.")
+        raise IAMError(
+            "NotImplemented",
+            f"The parameter {unknown[0]!a} is not implemented, or not with this value.",
+        )
 
     name = parameters.get(owner)
     if name is None and operation.defaults_to_caller:
@@ -339,6 +377,7 @@ def _describe(entity: Entity) -> Result:
         ("CreateDate", iso8601(entity.created_at)),
     ]
     if entity.trust_policy is not None:
+        result.append(("MaxSessionDuration", _MAX_SESSION))
         result.append(("AssumeRolePolicyDocument", quote(entity.trust_policy, safe="")))
     return result
 

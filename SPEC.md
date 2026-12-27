@@ -37,6 +37,7 @@ This must pass from a clean checkout, and still pass after the server is restart
 ## Requirements for every milestone
 
 - **Compatibility:** AWS's documentation and `boto3`'s behaviour are the reference. Any deliberate difference is listed under "Differences from AWS".
+- **Terraform and OpenTofu:** from milestone 9 on, everything that can be managed through the AWS APIs also works with both, through the unmodified `hashicorp/aws` provider. For each resource that a milestone adds or changes, create, update and destroy work, and a second plan shows no changes. A milestone that adds an API lists the provider's resources it supports. Anything the provider needs but we leave out is listed under "Differences from AWS".
 - **Errors:** return AWS's error code and HTTP status, so `boto3` raises the usual exception.
 - **Authentication:** on the API port, Signature Version 4 in the `Authorization` header. Reject unsigned requests, bad signatures and clocks more than 15 minutes out.
 - **Durability:** an acknowledged write survives killing the process. A failed or interrupted write never leaves a partial object visible.
@@ -135,6 +136,52 @@ Object contents are untrusted. They are always downloaded, never displayed, so t
 
 **Done when:** each task above works in a real browser. A user sees and does only what their policies allow, and is signed out when their access key is deleted. An uploaded HTML file doesn't run, and a forged cross-site request is refused. The doc site builds from a clean checkout with every page included, and the build fails on a broken internal link.
 
+## After v1
+
+Milestones here follow the same rules, but v1 is complete without them.
+
+### 9. OpenTofu and Terraform
+
+Manage buckets, users, roles, functions and schedules with OpenTofu or Terraform and the unmodified `hashicorp/aws` provider, and keep their state in a bucket.
+
+Resources:
+
+- `aws_s3_bucket`, `aws_s3_object` and `aws_s3_bucket_notification`.
+- `aws_iam_user`, `aws_iam_access_key`, `aws_iam_user_policy`, `aws_iam_role` and `aws_iam_role_policy`.
+- `aws_lambda_function`, with its code in a local zip file.
+- `aws_scheduler_schedule`.
+
+New operations:
+
+- UpdateAssumeRolePolicy. The new policy follows the same rules as in CreateRole and takes effect immediately.
+- UpdateFunctionConfiguration, for the handler, role, timeout, memory and environment variables. Settings that are left out keep their values. A new role needs `iam:PassRole` and must trust Lambda, as in CreateFunction. An invocation that has started keeps the settings it started with.
+- PutObject with `If-None-Match: *`, which writes only if the key doesn't exist, and otherwise returns 412 `PreconditionFailed`. The tools lock their state with it, so of several simultaneous writers exactly one may succeed.
+- PutObject with a SHA-256 checksum, verified before the write is acknowledged.
+
+Operations that only report what this server doesn't have:
+
+- ListAttachedRolePolicies, ListInstanceProfilesForRole and ListGroupsForUser return empty lists.
+- ListVersionsByFunction returns only `$LATEST`.
+- GetFunctionCodeSigningConfig reports that there is none.
+
+Settings accepted only with the value that asks for what happens anyway. Any other value is still refused:
+
+- CreateBucket with the ACL `private`, and PutObject and CreateMultipartUpload with the storage class `STANDARD`.
+- CreateUser and CreateRole with the path `/`, and CreateRole with a `MaxSessionDuration` of 3600, which is then also returned.
+- The query parameter `x-id`, when it names the operation that the rest of the request asks for.
+
+Documentation: a guide with a complete configuration. It must say that:
+
+- the server needs `MINICLOUD_REGION` set to the name of a real AWS region, because the provider doesn't work with `home-1`;
+- changing the region of a server in use changes its ARNs, so policies that name the old region stop matching;
+- the state contains secrets in plain text, such as the secrets of access keys, so only those who may see them should be able to read its bucket.
+
+Not included: tags, managed policies, STS, bucket settings such as versioning, `force_destroy`, and state locking with DynamoDB. Modules written for AWS that need these won't work.
+
+Tests: `boto3` tests cover each operation and setting above, as in every milestone. The same configurations also run through both OpenTofu and Terraform, with fixed versions of the tools and the provider.
+
+**Done when:** the setup of the finish line, written as a configuration with its state in a bucket, is created by one `apply`, and an uploaded image then gets its thumbnail. With both tools, a second `plan` shows no changes, also after the server is restarted. Changing a function's timeout, its code and a role's trust policy updates them in place. While one `apply` holds the lock, another is refused. `destroy` removes everything it created.
+
 ## Out of scope for v1
 
 Hosting long-running services, editing users, policies or functions in the console, dashboards and metrics, multiple machines, multiple accounts, HTTPS, presigned URLs, bucket policies and ACLs, versioning, encryption settings, policy conditions, managed policies, function versions and layers, warm containers, and languages other than Python.
@@ -154,13 +201,16 @@ An unsupported operation or setting returns an error. It never silently succeeds
 - An upload that would leave too little free space on the disk gets a 507 `InsufficientStorage` error. S3 never runs out of space.
 - A bucket can trigger any function in the account without a separate Lambda permission.
 - The configured admin is not an IAM user, and may do everything. IAM requests that leave out `UserName` mean the caller, so from the admin they get a `ValidationError`. AWS answers them for the account's root user.
-- Users and roles have no paths other than `/`, tags, permissions boundaries, descriptions or session durations. Access keys are always active. Asking for any of these returns `NotImplemented`, which is not an IAM error in AWS.
+- Users and roles have no paths other than `/`, tags, permissions boundaries, descriptions or session durations other than the default of an hour. Access keys are always active. Asking for any of these returns `NotImplemented`, which is not an IAM error in AWS.
 - User, role and policy names must be given in the case they were created with. AWS doesn't say whether it finds them in another case.
 - A role can be trusted only by `lambda.amazonaws.com` and `scheduler.amazonaws.com`, because nothing else can use one. Any other trust policy is refused as malformed.
 - Valid policies that use `Condition`, `NotAction`, `NotResource` or a policy variable, such as `${aws:username}`, are refused as malformed.
 - A wildcard in a policy's ARN never matches past a colon, except in the last part of the ARN. AWS says that one at the end of any part can. That would let a key in one bucket be named so that it matches a policy meant for another.
+- PutObject checks a SHA-256 checksum, but GetObject and HeadObject don't return it later, as they do a CRC32. Other operations don't accept one.
+- `If-None-Match` works only for PutObject, and not for CompleteMultipartUpload. When uploads and deletions happen at once, AWS can return a 409 `ConditionalRequestConflict`. We never do, because they are strictly one after the other.
+- What the `hashicorp/aws` provider can't do here, because it needs something that we don't have: any region that isn't one of AWS's, renaming a user, tags, descriptions of roles and functions, managed policies, `force_destroy`, separate resources for settings of a bucket, `aws_lambda_permission`, code for functions in S3, and data sources that use STS.
 - Functions run only on `python3.14`, and their code must be in the request rather than in S3. GetFunction doesn't return a link to download it.
-- Functions have no descriptions, tags, layers, versions, aliases or revision IDs. Asking for any of these, or for UpdateFunctionConfiguration or an asynchronous or dry-run invocation, returns `NotImplemented`, which is not a Lambda error in AWS.
+- Functions have no descriptions, tags, layers, versions, aliases or revision IDs. ListVersionsByFunction lists only `$LATEST`. Asking for any of these, or for an asynchronous or dry-run invocation, returns `NotImplemented`, which is not a Lambda error in AWS.
 - A function gets at most one CPU, whatever its memory. AWS gives more CPU to functions with more memory.
 - A function may have 256 processes and threads. AWS allows 1,024.
 - Files in `/tmp` count towards a function's memory.
@@ -197,12 +247,19 @@ Observed from `boto3` 1.45.8 against a plain HTTP endpoint on `localhost`:
 - IAM uses form-encoded POST requests. Lambda uses REST paths with JSON.
 - IAM requests don't send `X-Amz-Content-SHA256`, but the signature still covers the body's SHA-256. The server must read the whole body before it can check the signature, so its size is limited.
 
+Observed from OpenTofu 1.13.13 with version 6.75.0 of the `hashicorp/aws` provider:
+
+- With the region `home-1`, the provider signs IAM and Lambda requests for `us-east-1`, and refuses ARNs that contain `home-1`. With `eu-west-2` or `us-east-1`, it signs them for that region.
+- S3 requests for objects have an `x-id` query parameter, such as `x-id=PutObject`.
+- After creating a bucket, the provider reads its policy, ACL, versioning, encryption and similar settings. It accepts `NotImplemented` as the answer to all of them. For IAM and Lambda, it doesn't.
+- State is uploaded with `x-amz-checksum-sha256`, unless `skip_s3_checksum` is set. Terraform 1.17.3 uploads a state of more than 5 MB in parts, whose SHA-256 checksums we don't support, so the guide sets `skip_s3_checksum`. OpenTofu uploads it in one piece. With `use_lockfile`, the lock is an object written with `If-None-Match`.
+
 Signature Version 4 needs the original secret key, so access keys can't be stored as hashes. Restrict the data directory to the server's user.
 
 ## Decisions made
 
 - **HTTP framework: Starlette on uvicorn.** uvicorn sends `100 Continue` only when the app starts reading the body, so a bad signature can be refused before the upload. Both are small and pure Python, and the ASGI interface lets the server be replaced. Route on `raw_path`, because Starlette's normal path is already decoded.
-- **Region: `home-1`, configurable.** There is only one region, so its name should say where it is. `boto3` accepts any name for S3, IAM and Lambda, but clients must set it. `MINICLOUD_REGION` changes it. Requests signed for another region are rejected. Where AWS treats `us-east-1` specially, follow the other regions: re-creating a bucket you own returns 409 `BucketAlreadyOwnedByYou`.
+- **Region: `home-1`, configurable.** There is only one region, so its name should say where it is. `boto3` accepts any name for S3, IAM and Lambda, but clients must set it. `MINICLOUD_REGION` changes it, which OpenTofu and Terraform need. Requests signed for another region are rejected. Where AWS treats `us-east-1` specially, follow the other regions: re-creating a bucket you own returns 409 `BucketAlreadyOwnedByYou`.
 - **Schema version: SQLite's `user_version`.** It is stored in the database file itself and can be read before touching any table. A database from milestone 1 has the value 0.
 
 - **IAM error codes:** AWS's documentation disagrees with itself. The IAM reference lists `UnrecognizedClientException` and `AccessDeniedException`, while the AWS CLI's documentation shows `InvalidClientTokenId` for an unknown key. We return `InvalidClientTokenId` and `AccessDenied`. For a clock that is wrong, the IAM reference has `RequestExpired` and the user guide describes a failed signature check. We return `SignatureDoesNotMatch`. None of these has been checked against real AWS.

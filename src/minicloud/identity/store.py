@@ -145,11 +145,16 @@ class Identity:
         return self._create(Kind.USER, name, None)
 
     def create_role(self, name: str, trust_policy: str) -> Entity:
-        _check_document(trust_policy)
-        policy.parse_trust_policy(trust_policy)
-        if _size(trust_policy) > _MAX_TRUST_POLICY:
-            raise LimitExceeded(f"A trust policy may have {_MAX_TRUST_POLICY} characters.")
+        _check_trust_policy(trust_policy)
         return self._create(Kind.ROLE, name, trust_policy)
+
+    def update_trust_policy(self, role: str, trust_policy: str) -> None:
+        _check_trust_policy(trust_policy)
+        with self._database.transaction() as database:
+            entity = _find(database, Kind.ROLE, role)
+            database.execute(
+                "UPDATE entities SET trust_policy = ? WHERE id = ?", (trust_policy, entity.id)
+            )
 
     def _create(self, kind: Kind, name: str, trust_policy: str | None) -> Entity:
         _check_name(name, _MAX_NAME)
@@ -314,6 +319,13 @@ def _check_name(name: str, longest: int) -> None:
 def _check_document(document: str) -> None:
     if len(document) > _MAX_DOCUMENT or not _DOCUMENT.fullmatch(document):
         raise InvalidInput("The policy is too long, or has characters that are not allowed.")
+
+
+def _check_trust_policy(document: str) -> None:
+    _check_document(document)
+    policy.parse_trust_policy(document)
+    if _size(document) > _MAX_TRUST_POLICY:
+        raise LimitExceeded(f"A trust policy may have {_MAX_TRUST_POLICY} characters.")
 
 
 def _size(document: str) -> int:

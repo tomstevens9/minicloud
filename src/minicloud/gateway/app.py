@@ -34,6 +34,7 @@ from minicloud.storage import (
     InvalidNotifications,
     KeyTooLong,
     MetadataTooLarge,
+    ObjectExists,
     ObjectNotFound,
     PartNotFound,
     PartsOutOfOrder,
@@ -53,6 +54,8 @@ _STORAGE_ERRORS: dict[type[StorageError], str] = {
     InvalidKey: "InvalidURI",
     KeyTooLong: "KeyTooLongError",
     MetadataTooLarge: "MetadataTooLarge",
+    # Only a conditional upload can fail like this.
+    ObjectExists: "PreconditionFailed",
     ObjectNotFound: "NoSuchKey",
     PartNotFound: "InvalidPart",
     PartsOutOfOrder: "InvalidPartOrder",

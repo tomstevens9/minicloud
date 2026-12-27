@@ -25,6 +25,10 @@ class ObjectNotFound(StorageError):
     pass
 
 
+class ObjectExists(StorageError):
+    """The upload was only meant for a key that doesn't exist."""
+
+
 class UploadNotFound(StorageError):
     pass
 

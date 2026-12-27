@@ -6,7 +6,7 @@ from starlette.concurrency import run_in_threadpool
 from starlette.responses import Response, StreamingResponse
 from starlette.types import Receive, Scope, Send
 
-from minicloud.gateway.call import Call, arn
+from minicloud.gateway.call import Call, arn, encode_sha256
 from minicloud.gateway.errors import S3Error
 from minicloud.gateway.ranges import ByteRange, parse_range
 from minicloud.gateway.times import http_date
@@ -33,14 +33,24 @@ async def put_object(call: Call) -> Response:
     """https://docs.aws.amazon.com/AmazonS3/latest/API/API_PutObject.html"""
     keep_crc32 = call.header("x-amz-checksum-crc32") is not None
     properties = object_properties(call, keep_crc32=keep_crc32)
+    condition = call.header("if-none-match")
+    if condition not in (None, "*"):
+        raise S3Error("NotImplemented", "If-None-Match may only be an asterisk.")
     origin = await call.origin()
     digests = await receive_upload(
         call,
-        lambda size: call.storage.create_upload(call.bucket, call.key, properties, size, origin),
+        lambda size: call.storage.create_upload(
+            call.bucket, call.key, properties, size, origin, replace=condition is None
+        ),
     )
     headers = {"ETag": f'"{digests.md5}"'}
     if keep_crc32:
         headers |= _checksum_headers(digests.crc32)
+    if call.header("x-amz-checksum-sha256") is not None:
+        headers |= {
+            "x-amz-checksum-sha256": encode_sha256(digests),
+            "x-amz-checksum-type": "FULL_OBJECT",
+        }
     return Response(headers=headers)
 
 

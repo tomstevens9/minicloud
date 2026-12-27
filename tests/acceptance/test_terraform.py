@@ -1,0 +1,541 @@
+"""OpenTofu and Terraform manage the server with the unmodified hashicorp/aws provider.
+
+SPEC.md, milestone 9. The first run downloads both tools and the provider, about 250 MB, and keeps
+them in the user's cache directory. The versions are fixed, and checked against their checksums.
+
+Reference:
+- https://registry.terraform.io/providers/hashicorp/aws/latest/docs
+- https://opentofu.org/docs/language/settings/backends/s3/
+- https://developer.hashicorp.com/terraform/language/backend/s3
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+import platform
+import re
+import runpy
+import shutil
+import subprocess
+import tempfile
+import time
+import zipfile
+from collections.abc import Mapping
+from contextlib import ExitStack
+from dataclasses import dataclass
+from pathlib import Path
+from types import MappingProxyType
+from typing import TYPE_CHECKING, Any
+
+import boto3
+import pytest
+from botocore.exceptions import ClientError
+
+if TYPE_CHECKING:
+    from conftest import Installation, Server
+
+# The provider refuses names that are not real regions, such as the default `home-1`.
+REGION = "eu-west-2"
+GUIDE = Path(__file__).parents[2] / "docs" / "terraform.md"
+ARCHITECTURE = {"x86_64": "amd64", "aarch64": "arm64"}[platform.machine()]
+PROVIDER_VERSION = "6.75.0"
+
+# By name: where a zip file comes from, and its SHA-256 for each architecture.
+DOWNLOADS = {
+    "tofu": (
+        "https://github.com/opentofu/opentofu/releases/download/v1.13.13/"
+        f"tofu_1.13.13_linux_{ARCHITECTURE}.zip",
+        {
+            "amd64": "fd5382d25a14f19fd03c6190407bd1e940492b81cbf72c00a6d0743a0eba7068",
+            "arm64": "166c14e6ac6f13425a17f6167a2871f319ce6064c010d80b20138cc9047da235",
+        },
+    ),
+    "terraform": (
+        "https://releases.hashicorp.com/terraform/1.17.3/"
+        f"terraform_1.17.3_linux_{ARCHITECTURE}.zip",
+        {
+            "amd64": "c020da3e2b9e6ab1484119034bfe4233aa2b1669fc10e2455edded020ccd0510",
+            "arm64": "f776c79bfd8ab9c2ddef36a2a2c27b8b44f9cd0ab56f7e6ce1e39e5884a985db",
+        },
+    ),
+    "provider": (
+        f"https://releases.hashicorp.com/terraform-provider-aws/{PROVIDER_VERSION}/"
+        f"terraform-provider-aws_{PROVIDER_VERSION}_linux_{ARCHITECTURE}.zip",
+        {
+            "amd64": "6b59582cebdf72fbd59bb5d857c2e6c9e1621d3e6aac0ebd74ec86616de80c6a",
+            "arm64": "928abd221fddebbe04b4a0f7ac65649b67cd56c4a4a49f941aa79103612f53a1",
+        },
+    ),
+}
+
+SETTINGS = """
+terraform {
+  required_providers {
+    aws = { source = "hashicorp/aws" }
+  }
+}
+
+provider "aws" {
+  s3_use_path_style           = true
+  skip_credentials_validation = true
+  skip_requesting_account_id  = true
+  skip_metadata_api_check     = true
+}
+"""
+
+# Every resource that SPEC.md lists. The variables are what the test changes later.
+EVERYTHING = (
+    SETTINGS
+    + """
+variable "content" { default = "first" }
+variable "large" { default = "large-1" }
+variable "suffix" { default = ".png" }
+variable "action" { default = "s3:GetObject" }
+variable "services" {
+  type    = list(string)
+  default = ["lambda.amazonaws.com"]
+}
+variable "code" { default = "first.zip" }
+variable "timeout" { default = 5 }
+variable "greeting" { default = "hello" }
+variable "expression" { default = "rate(1 day)" }
+
+locals {
+  policy = jsonencode({
+    Version   = "2012-10-17"
+    Statement = [{ Effect = "Allow", Action = var.action, Resource = "*" }]
+  })
+}
+
+resource "aws_s3_bucket" "all" {
+  bucket = "everything"
+}
+
+resource "aws_s3_object" "all" {
+  bucket  = aws_s3_bucket.all.id
+  key     = "folder/a name.txt"
+  content = var.content
+}
+
+# Large enough for the provider to upload it in parts.
+resource "aws_s3_object" "large" {
+  bucket = aws_s3_bucket.all.id
+  key    = "large"
+  source = var.large
+}
+
+resource "aws_s3_bucket_notification" "all" {
+  bucket = aws_s3_bucket.all.id
+  lambda_function {
+    lambda_function_arn = aws_lambda_function.all.arn
+    events              = ["s3:ObjectCreated:*"]
+    filter_suffix       = var.suffix
+  }
+}
+
+resource "aws_iam_user" "all" {
+  name = "everything"
+}
+
+resource "aws_iam_access_key" "all" {
+  user = aws_iam_user.all.name
+}
+
+resource "aws_iam_user_policy" "all" {
+  name   = "everything"
+  user   = aws_iam_user.all.name
+  policy = local.policy
+}
+
+resource "aws_iam_role" "all" {
+  name = "everything"
+  assume_role_policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = [{
+      Effect    = "Allow"
+      Principal = { Service = var.services }
+      Action    = "sts:AssumeRole"
+    }]
+  })
+}
+
+resource "aws_iam_role_policy" "all" {
+  name   = "everything"
+  role   = aws_iam_role.all.name
+  policy = local.policy
+}
+
+resource "aws_iam_role" "scheduler" {
+  name = "scheduler"
+  assume_role_policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = [{
+      Effect    = "Allow"
+      Principal = { Service = "scheduler.amazonaws.com" }
+      Action    = "sts:AssumeRole"
+    }]
+  })
+}
+
+resource "aws_lambda_function" "all" {
+  function_name    = "everything"
+  role             = aws_iam_role.all.arn
+  runtime          = "python3.14"
+  handler          = "main.handler"
+  filename         = var.code
+  source_code_hash = filebase64sha256(var.code)
+  timeout          = var.timeout
+  environment {
+    variables = { GREETING = var.greeting }
+  }
+}
+
+resource "aws_scheduler_schedule" "all" {
+  name                = "everything"
+  schedule_expression = var.expression
+  flexible_time_window {
+    mode = "OFF"
+  }
+  target {
+    arn      = aws_lambda_function.all.arn
+    role_arn = aws_iam_role.scheduler.arn
+    input    = jsonencode({ greeting = var.greeting })
+  }
+}
+"""
+)
+
+CHANGES = {
+    "content": "second",
+    "large": "large-2",
+    "suffix": ".jpg",
+    "action": "s3:PutObject",
+    "services": '["lambda.amazonaws.com", "scheduler.amazonaws.com"]',
+    "code": "second.zip",
+    "timeout": "9",
+    "greeting": "goodbye",
+    "expression": "rate(2 days)",
+}
+
+# Needs no provider, so it is quick.
+ONLY_STATE = """
+terraform {
+  backend "s3" {
+    bucket       = "state"
+    key          = "folder/terraform.tfstate"
+    use_lockfile = true
+
+    use_path_style              = true
+    skip_credentials_validation = true
+    skip_requesting_account_id  = true
+    skip_metadata_api_check     = true
+  }
+}
+
+variable "value" {}
+
+resource "terraform_data" "value" {
+  input = var.value
+}
+"""
+LOCK = "folder/terraform.tfstate.tflock"
+
+pytestmark = pytest.mark.timeout(400)
+
+
+@dataclass(frozen=True)
+class Tool:
+    """OpenTofu or Terraform, in a directory with a configuration."""
+
+    program: Path
+    settings: Path
+    directory: Path
+
+    def command(self, *arguments: str) -> list[str]:
+        return [str(self.program), *arguments]
+
+    def environment(self, server: Server) -> dict[str, str]:
+        """What docs/terraform.md says to set, and what keeps the tools from using the internet."""
+        return os.environ | {
+            "AWS_ENDPOINT_URL": server.endpoint_url,
+            "AWS_REGION": REGION,
+            "AWS_ACCESS_KEY_ID": server.access_key_id,
+            "AWS_SECRET_ACCESS_KEY": server.secret_access_key,
+            "CHECKPOINT_DISABLE": "1",
+            "TF_CLI_CONFIG_FILE": str(self.settings),
+            "TF_IN_AUTOMATION": "1",
+        }
+
+    def run(self, server: Server, *arguments: str, status: int = 0) -> str:
+        """The output of a command, which must exit with `status`."""
+        result = subprocess.run(
+            self.command(*arguments, "-no-color"),
+            cwd=self.directory,
+            env=self.environment(server),
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            text=True,
+        )
+        assert result.returncode == status, result.stdout
+        return result.stdout
+
+    def apply(self, server: Server, variables: Mapping[str, str] = MappingProxyType({})) -> str:
+        """How many resources it says were added, changed and destroyed."""
+        output = self.run(server, "apply", "-auto-approve", *_options(variables))
+        found = re.search(r"Resources: (.*)\.", output)
+        assert found, output
+        return found[1]
+
+    def assert_nothing_to_do(
+        self, server: Server, variables: Mapping[str, str] = MappingProxyType({})
+    ) -> None:
+        # With this option, the status is 2 if there are changes.
+        self.run(server, "plan", "-detailed-exitcode", *_options(variables))
+
+
+def _options(variables: Mapping[str, str]) -> list[str]:
+    return [f"-var={name}={value}" for name, value in variables.items()]
+
+
+def download(name: str) -> Path:
+    """A directory with what is in one of the zip files."""
+    url, checksums = DOWNLOADS[name]
+    checksum = checksums[ARCHITECTURE]
+    cache = Path(os.environ.get("XDG_CACHE_HOME") or Path.home() / ".cache") / "minicloud-tests"
+    target = cache / f"{name}-{checksum[:16]}"
+    if target.is_dir():
+        return target
+    cache.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=cache) as temporary:
+        archive, contents = Path(temporary) / "archive.zip", Path(temporary) / "contents"
+        curl = shutil.which("curl")
+        assert curl, "these tests need curl"
+        command = [curl, "--fail", "--silent", "--show-error", "--location", "--retry", "3"]
+        subprocess.run([*command, "--output", str(archive), url], check=True)
+        with archive.open("rb") as file:
+            assert hashlib.file_digest(file, "sha256").hexdigest() == checksum, url
+        with zipfile.ZipFile(archive) as opened:
+            opened.extractall(contents)
+        for path in contents.iterdir():
+            path.chmod(0o755)
+        try:
+            contents.rename(target)
+        except OSError:
+            # Another test run was faster.
+            assert target.is_dir()
+    return target
+
+
+@pytest.fixture(scope="session")
+def tool_settings(tmp_path_factory: pytest.TempPathFactory) -> Path:
+    """Makes both tools take the provider from this machine instead of a registry."""
+    directory = tmp_path_factory.mktemp("terraform")
+    mirror = directory / "mirror"
+    for registry in ("registry.opentofu.org", "registry.terraform.io"):
+        versions = mirror / registry / "hashicorp" / "aws" / PROVIDER_VERSION
+        versions.mkdir(parents=True)
+        (versions / f"linux_{ARCHITECTURE}").symlink_to(download("provider"))
+    settings = directory / "settings.tfrc"
+    settings.write_text(
+        f"provider_installation {{\n  filesystem_mirror {{\n    path = {json.dumps(str(mirror))}\n"
+        "  }\n}\n"
+    )
+    return settings
+
+
+@pytest.fixture(params=["tofu", "terraform"])
+def tool(request: pytest.FixtureRequest, tool_settings: Path, tmp_path: Path) -> Tool:
+    directory = tmp_path / "configuration"
+    directory.mkdir()
+    return Tool(download(request.param) / request.param, tool_settings, directory)
+
+
+def client(server: Server, service: Any) -> Any:
+    return boto3.client(
+        service,
+        endpoint_url=server.endpoint_url,
+        region_name=REGION,
+        aws_access_key_id=server.access_key_id,
+        aws_secret_access_key=server.secret_access_key,
+    )
+
+
+def create_state_bucket(server: Server) -> None:
+    client(server, "s3").create_bucket(
+        Bucket="state", CreateBucketConfiguration={"LocationConstraint": REGION}
+    )
+
+
+def write_zip(path: Path, files: Mapping[str, str]) -> None:
+    with zipfile.ZipFile(path, "w") as archive:
+        for name, contents in files.items():
+            archive.writestr(name, contents)
+
+
+def assert_empty(server: Server, *buckets: str) -> None:
+    """Nothing is left but these buckets."""
+    iam = client(server, "iam")
+    listed = client(server, "s3").list_buckets()["Buckets"]
+    assert [bucket["Name"] for bucket in listed] == list(buckets)
+    assert iam.list_users()["Users"] == []
+    assert iam.list_roles()["Roles"] == []
+    assert client(server, "lambda").list_functions()["Functions"] == []
+    assert client(server, "scheduler").list_schedules()["Schedules"] == []
+
+
+def test_every_resource(installation: Installation, tool: Tool) -> None:
+    """Create, update and destroy all of them, with a clean plan after each step."""
+    (tool.directory / "main.tf").write_text(EVERYTHING)
+    write_zip(tool.directory / "first.zip", {"main.py": "def handler(event, context): return 1"})
+    write_zip(tool.directory / "second.zip", {"main.py": "def handler(event, context): return 2"})
+
+    large = os.urandom(12 * 1024 * 1024)
+    (tool.directory / "large-1").write_bytes(os.urandom(12 * 1024 * 1024))
+    (tool.directory / "large-2").write_bytes(large)
+
+    with ExitStack() as running:
+        server = running.enter_context(installation.run(region=REGION))
+        tool.run(server, "init")
+        assert tool.apply(server) == "12 added, 0 changed, 0 destroyed"
+        tool.assert_nothing_to_do(server)
+        functions, iam = client(server, "lambda"), client(server, "iam")
+        before = functions.get_function_configuration(FunctionName="everything")
+        role = iam.get_role(RoleName="everything")["Role"]
+
+        # All but the bucket, the user, its key and the scheduler's role.
+        assert tool.apply(server, CHANGES) == "0 added, 8 changed, 0 destroyed"
+        # On another port, which the state must not depend on.
+        running.close()
+        server = running.enter_context(installation.run(region=REGION))
+        tool.assert_nothing_to_do(server, CHANGES)
+
+        functions, iam = client(server, "lambda"), client(server, "iam")
+        s3, scheduler = client(server, "s3"), client(server, "scheduler")
+        after = functions.get_function_configuration(FunctionName="everything")
+        assert after["Timeout"] == 9
+        assert after["Environment"] == {"Variables": {"GREETING": "goodbye"}}
+        assert after["CodeSha256"] != before["CodeSha256"]
+        updated = iam.get_role(RoleName="everything")["Role"]
+        assert updated["RoleId"] == role["RoleId"]
+        [statement] = updated["AssumeRolePolicyDocument"]["Statement"]
+        assert len(statement["Principal"]["Service"]) == 2
+        got = s3.get_object(Bucket="everything", Key="folder/a name.txt")
+        assert got["Body"].read() == b"second"
+        assert s3.get_object(Bucket="everything", Key="large")["Body"].read() == large
+        schedule = scheduler.get_schedule(Name="everything")
+        assert schedule["ScheduleExpression"] == "rate(2 days)"
+
+        tool.run(server, "destroy", "-auto-approve", *_options(CHANGES))
+        assert_empty(server)
+
+
+@pytest.mark.usefixtures("function_runtime")
+def test_finish_line(installation: Installation, tool: Tool) -> None:
+    """The example in the guide makes thumbnails, and keeps its state in a bucket."""
+    [example] = re.findall(r"^```hcl\n(.*?)^```", GUIDE.read_text(), re.M | re.S)
+    (tool.directory / "main.tf").write_text(example)
+    finish_line = runpy.run_path(str(Path(__file__).with_name("test_finish_line.py")))
+    write_zip(
+        tool.directory / "function.zip",
+        {"main.py": finish_line["THUMBNAIL"], "png.py": finish_line["PNG_MODULE"]},
+    )
+
+    with ExitStack() as running:
+        server = running.enter_context(installation.run(region=REGION))
+        create_state_bucket(server)
+        tool.run(server, "init")
+        assert tool.apply(server) == "9 added, 0 changed, 0 destroyed"
+        running.close()
+        server = running.enter_context(installation.run(region=REGION))
+        tool.assert_nothing_to_do(server)
+
+        output = tool.run(server, "output", "-json", "photographer_key")
+        access_key_id, secret_access_key = json.loads(output)
+        photographer = boto3.client(
+            "s3",
+            endpoint_url=server.endpoint_url,
+            region_name=REGION,
+            aws_access_key_id=access_key_id,
+            aws_secret_access_key=secret_access_key,
+        )
+        image = finish_line["write_png"](finish_line["picture"](64, 32))
+        photographer.put_object(Bucket="photos", Key="holiday/beach 1.png", Body=image)
+        thumbnail = finish_line["wait_for_thumbnail"](photographer, within_seconds=30)
+        assert finish_line["read_png"](thumbnail["Body"].read()) == finish_line["picture"](16, 8)
+
+        # A bucket has to be empty before it can be destroyed.
+        s3 = client(server, "s3")
+        for bucket in ("photos", "thumbnails"):
+            s3.delete_object(Bucket=bucket, Key="holiday/beach 1.png")
+        tool.run(server, "destroy", "-auto-approve")
+        assert_empty(server, "state")
+
+
+def test_only_one_apply_at_a_time(installation: Installation, tool: Tool) -> None:
+    (tool.directory / "main.tf").write_text(ONLY_STATE)
+    with installation.run(region=REGION) as server:
+        create_state_bucket(server)
+        s3 = client(server, "s3")
+        tool.run(server, "init")
+
+        # It locks the state, and then asks whether to go on.
+        with subprocess.Popen(
+            tool.command("apply", "-no-color", "-var=value=first"),
+            cwd=tool.directory,
+            env=tool.environment(server),
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            text=True,
+        ) as first:
+            try:
+                wait_for_lock(s3)
+                second = tool.run(server, "apply", "-auto-approve", "-var=value=second", status=1)
+                assert "Error acquiring the state lock" in second
+                output, _ = first.communicate("yes\n", timeout=60)
+            finally:
+                first.kill()
+        assert first.returncode == 0, output
+
+        listed = s3.list_objects_v2(Bucket="state")["Contents"]
+        assert [entry["Key"] for entry in listed] == ["folder/terraform.tfstate"]
+        tool.assert_nothing_to_do(server, {"value": "first"})
+        assert tool.apply(server, {"value": "second"}) == "0 added, 1 changed, 0 destroyed"
+
+
+def test_large_state(installation: Installation, tool: Tool) -> None:
+    """Terraform uploads a state of more than 5 MB in parts, for which it needs the guide's setting.
+
+    Without skip_s3_checksum, it asks for SHA-256 checksums of the parts.
+    """
+    assert re.search(r"^    skip_s3_checksum += true$", GUIDE.read_text(), re.M)
+    (tool.directory / "main.tf").write_text(
+        ONLY_STATE.replace(
+            "use_lockfile = true", "use_lockfile = true\n    skip_s3_checksum = true"
+        )
+        .replace('variable "value" {}', "")
+        .replace("var.value", 'file("value")')
+    )
+    # The state has it twice: as the input and as the output.
+    (tool.directory / "value").write_text("x" * 3 * 1024 * 1024)
+    with installation.run(region=REGION) as server:
+        create_state_bucket(server)
+        tool.run(server, "init")
+        assert tool.apply(server) == "1 added, 0 changed, 0 destroyed"
+        [entry] = client(server, "s3").list_objects_v2(Bucket="state")["Contents"]
+        assert entry["Size"] > 5 * 1024 * 1024
+        tool.assert_nothing_to_do(server)
+
+
+def wait_for_lock(s3: Any) -> None:
+    deadline = time.monotonic() + 30
+    while True:
+        try:
+            s3.head_object(Bucket="state", Key=LOCK)
+            return
+        except ClientError:
+            assert time.monotonic() < deadline, "the state was not locked"
+            time.sleep(0.05)

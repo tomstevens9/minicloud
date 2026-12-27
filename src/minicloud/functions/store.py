@@ -9,6 +9,7 @@ import hashlib
 import json
 import sqlite3
 import time
+from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -111,6 +112,26 @@ class Store:
             raise
         self.code.remove(old_file)
         return function
+
+    def update_settings(self, name: str, change: Callable[[Settings], Settings]) -> Function:
+        """Replace a function's settings with what `change` makes of them."""
+        with self._database.transaction() as database:
+            settings = change(_find(database, name)[0].settings)
+            check_settings(settings)
+            database.execute(
+                "UPDATE functions SET handler = ?, role = ?, timeout = ?, memory = ?, "
+                "environment = ?, modified_at = ? WHERE name = ?",
+                (
+                    settings.handler,
+                    settings.role,
+                    settings.timeout,
+                    settings.memory,
+                    json.dumps(dict(settings.environment)),
+                    _now(),
+                    name,
+                ),
+            )
+            return _find(database, name)[0]
 
     def delete(self, name: str) -> None:
         with self._database.transaction() as database:

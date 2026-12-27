@@ -8,7 +8,7 @@ import logging
 import platform
 import traceback
 import uuid
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from pathlib import Path
 
 from starlette.concurrency import run_in_threadpool
@@ -91,6 +91,13 @@ class Functions:
 
     def update_code(self, name: str, code: bytes) -> Function:
         return self._store.update_code(name, code)
+
+    def update_settings(self, name: str, change: Callable[[Settings], Settings]) -> Function:
+        """Replace a function's settings with what `change` makes of them. It must not block.
+
+        Invocations that have started keep the old ones.
+        """
+        return self._store.update_settings(name, change)
 
     def delete(self, name: str) -> None:
         self._store.delete(name)

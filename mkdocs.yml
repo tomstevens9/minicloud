@@ -11,6 +11,7 @@ hooks: [mkdocs_hooks.py]
 nav:
   - Getting started: README.md
   - Operating: docs/operations.md
+  - OpenTofu and Terraform: docs/terraform.md
   - Project:
       - Specification: SPEC.md
       - Progress: PROGRESS.md

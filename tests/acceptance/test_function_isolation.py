@@ -14,6 +14,7 @@ import re
 import signal
 import socket
 from pathlib import Path
+from tempfile import NamedTemporaryFile
 from typing import TYPE_CHECKING
 from urllib.parse import urlsplit
 
@@ -60,14 +61,16 @@ import os
 def handler(event, context):
     return {"tmp": os.path.exists("/tmp"), "found": [p for p in event if os.path.exists(p)]}
 """
-    paths = [secret, server.data_dir, server.log_path, Path(__file__), Path.home()]
-    assert all(path.exists() for path in paths)
+    # The home directory itself may exist in the container too, as /root does, so look for a file.
+    with NamedTemporaryFile(dir=Path.home(), prefix=".minicloud-test-") as in_home:
+        paths = [secret, server.data_dir, server.log_path, Path(__file__), Path(in_home.name)]
+        assert all(path.exists() for path in paths)
 
-    # /tmp exists in the container too, so it shows that the function can find anything at all.
-    assert server.deploy(source).result([str(path) for path in paths]) == {
-        "tmp": True,
-        "found": [],
-    }
+        # /tmp exists in the container too, so it shows that the function can find anything at all.
+        assert server.deploy(source).result([str(path) for path in paths]) == {
+            "tmp": True,
+            "found": [],
+        }
 
 
 def test_only_tmp_can_be_written_to(server: Server) -> None:
