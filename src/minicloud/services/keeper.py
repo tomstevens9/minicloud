@@ -90,6 +90,8 @@ class Keeper:
         self._containers = containers
         self._shared = shared
         self._on_deleted = on_deleted
+        self.has_leftovers = True
+        """Whether containers that uses() doesn't know about may be using any volume."""
         self._volumes: frozenset[str] = frozenset()
         self._user_reason: str | None = None
         self._wake = asyncio.Event()
@@ -139,7 +141,7 @@ class Keeper:
                     if await self._finish_deletion(service):
                         return
                 elif service.desired_count == 0:
-                    await self._containers.remove_all()
+                    await self._remove_all()
                     failures = 0
                     await self._wake.wait()
                 elif worked := await self._run_task(service):
@@ -151,7 +153,16 @@ class Keeper:
                 # Such as a full disk. Without this, nothing would look after the service.
                 failures += 1
                 self._warn("an error", repr(error))
-                await self._pause(min(2 ** (failures - 1), _LONGEST_DELAY), service)
+                delay = min(2 ** (failures - 1), _LONGEST_DELAY)
+                try:
+                    await self._pause(delay, service)
+                except Exception:
+                    # The store can't be read either.
+                    await self._pause(delay, None)
+
+    async def _remove_all(self) -> None:
+        await self._containers.remove_all()
+        self.has_leftovers = False
 
     async def _read(self) -> Service | None:
         try:
@@ -163,7 +174,7 @@ class Keeper:
 
     async def _finish_deletion(self, service: Service | None) -> bool:
         """Return whether it is gone for good. The same name may be in use again already."""
-        await self._containers.remove_all()
+        await self._remove_all()
         if service and service.status is Status.DRAINING:
             await run_in_threadpool(self._shared.store.finish_deletion, service)
         if self._wake.is_set():
@@ -213,7 +224,7 @@ class Keeper:
             self._shared.store.get_definition, service.family, service.revision
         )
         # First of all, because what is left over may still be using the volumes.
-        await self._containers.remove_all()
+        await self._remove_all()
         if not self._shared.reserve(self.key, definition.settings.memory):
             message = "was unable to place a task because the memory for services is taken"
             if not self.events or message not in self.events[0].message:
@@ -290,13 +301,14 @@ class Keeper:
         try:
             # A copy of a volume that is being made needs its containers to stay paused.
             async with self._shared.volumes.using(self._volumes):
+                self.has_leftovers = True
                 await self._containers.stop([one.name for one in definition.settings.containers])
                 for container in definition.settings.containers:
                     await self._note_end(container.name)
         finally:
             for network in networks:
                 network.close()
-        await self._containers.remove_all()
+        await self._remove_all()
         await asyncio.gather(*followers.values())
         return code, reason
 

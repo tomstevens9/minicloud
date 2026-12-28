@@ -93,7 +93,9 @@ been fixed. What the server itself lacks belongs in "Known gaps".
 - **All the tests take about 40 minutes one after the other** here, and 15 in CI. The slowest are
   Terraform (12 minutes), and `test_schedule_runs.py`, which waits for real minutes to pass.
 - **This machine has too little memory to run many suites at once:** 5.9 GB and no swap. With three at
-  once, the kernel killed one of them and the user session's `dbus`. Two at once are fine. `make check`
+  once, the kernel killed one of them and the user session's `dbus`. Two at once are fine, but not beside
+  an image build or the tests of another session: on 27 December 2026 that ended the user's systemd
+  manager, and Podman can't start containers until root has started that again. `make check`
   runs them one after the other, and nothing in the repository helps with running some side by side.
 - **SIGTERM and Ctrl+C stop the server in different ways.** SIGTERM cancels every task, and Ctrl+C lets
   them finish. A bug hid in that difference during milestone 10, and nearly all tests use SIGTERM.

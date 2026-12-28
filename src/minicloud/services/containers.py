@@ -95,7 +95,8 @@ class Containers:
 
     @property
     def network(self) -> str:
-        return f"{self._name}-network"
+        # A container of the task can't have a name with a dot.
+        return f"{self._name}.network"
 
     def name(self, container: str) -> str:
         return f"{self._name}-{container}"

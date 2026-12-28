@@ -49,7 +49,7 @@ def ecs(machine: str, action: str, **parameters: Any) -> dict[str, Any]:
 
 
 def starts(machine: str) -> int:
-    return int(run(machine, f"cat {VOLUME}/starts 2> /dev/null | wc -l"))
+    return int(run(machine, f"{{ cat {VOLUME}/starts 2> /dev/null || true; }} | wc -l"))
 
 
 def wait_for_start(machine: str, after: int) -> None:

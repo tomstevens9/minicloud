@@ -38,6 +38,7 @@ _log = logging.getLogger("minicloud.services")
 # Longer than anything that a request waits for here takes.
 _PATIENCE = 10
 _LOOK_AGAIN_AFTER = 0.5
+_TRY_AGAIN_AFTER = 10
 
 
 class Services:
@@ -75,7 +76,10 @@ class Services:
             read_secrets=self._read_secrets,
             reserve=self._reserve,
         )
+        # Taken as early as possible, because containers of a server that was killed may still be
+        # writing, which a backup couldn't know.
         self._files = FilesLock(directory)
+        self._files.take()
         self._copies = CopyServer(directory, self._copy_volume)
         self._keepers: dict[str, Keeper] = {}
         self._loop: asyncio.AbstractEventLoop | None = None
@@ -83,6 +87,7 @@ class Services:
         self._open = False
 
     def close(self) -> None:
+        self._files.release()
         self._store.close()
 
     async def start(self, databases_started: Callable[[], Awaitable[None]]) -> None:
@@ -92,14 +97,24 @@ class Services:
 
     async def _begin(self, databases_started: Callable[[], Awaitable[None]]) -> None:
         await databases_started()
-        self._volumes.prepare()
+        while True:
+            try:
+                await self._start_keepers()
+                return
+            except Exception as error:
+                # Such as a full disk. Without this, no service would run, and nothing would say so.
+                entry = {"problem": "services can't start", "exception": str(error) or repr(error)}
+                _log.warning(json.dumps(entry))
+            await asyncio.sleep(_TRY_AGAIN_AFTER)
+
+    async def _start_keepers(self) -> None:
         # A backup that began while no server was running copies the volumes itself.
         while not self._files.take():
             await asyncio.sleep(_LOOK_AGAIN_AFTER)
-        await self._copies.start()
+        self._volumes.prepare()
         services = await run_in_threadpool(self._store.all_services)
         try:
-            if services:
+            if services and not self._open:
                 await self._remove_leftovers()
         except PodmanUnavailable as error:
             # Those that keep a service say so too, and go on trying.
@@ -108,6 +123,7 @@ class Services:
         self._open = True
         for service in await run_in_threadpool(self._store.all_services):
             self._wake(service)
+        await self._copies.start()
 
     async def _remove_leftovers(self) -> None:
         """Those of a server that was killed. Containers are left to the keepers."""
@@ -117,10 +133,11 @@ class Services:
     async def stop(self) -> None:
         """Stop every task. They start again with the server."""
         self._open = False
-        await self._copies.stop()
+        # First, because it could start the copies again.
         if self._beginning:
             self._beginning.cancel()
             await asyncio.gather(self._beginning, return_exceptions=True)
+        await self._copies.stop()
         keepers = list(self._keepers.values())
         for keeper in keepers:
             keeper.close()
@@ -129,8 +146,14 @@ class Services:
 
     @asynccontextmanager
     async def _copy_volume(self, name: str) -> AsyncIterator[Process | None]:
-        """Begin to copy a volume. Whatever uses it is paused until this ends."""
+        """Begin to copy a volume, unless it isn't certain what uses it.
+
+        Whatever does is paused until this ends.
+        """
         async with self._volumes.using([name]):
+            if any(keeper.has_leftovers for keeper in self._keepers.values()):
+                yield None
+                return
             keepers = [keeper for keeper in self._keepers.values() if keeper.uses(name)]
             try:
                 for keeper in keepers:

@@ -119,7 +119,8 @@ def remove_volume(directory: Path, name: str) -> None:
     try:
         for service in store.all_services():
             settings = store.get_definition(service.family, service.revision).settings
-            if service.desired_count and name in {each.name for each in settings.volumes}:
+            shared = {volume.name for volume in settings.volumes if volume.shared}
+            if service.desired_count and name in shared:
                 raise InvalidSetting(
                     f"the service {service.name} uses the volume. Delete the service, or set its "
                     "desired count to 0"

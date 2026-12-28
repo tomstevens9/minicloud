@@ -165,6 +165,24 @@ def test_backup(
         podman("unshare", "rm", "-rf", str(copy))
 
 
+def test_backup_after_a_kill_waits_for_what_is_left(
+    installation: Installation, podman: Callable[..., str], runtime_image: str, tmp_path: Path
+) -> None:
+    """A container of the old server goes on writing until the new one has stopped it."""
+    stubborn = "import signal\nsignal.signal(signal.SIGTERM, signal.SIG_IGN)\n" + WRITER
+    with installation.run() as server:
+        image = push_image(server, podman, runtime_image)
+        main = container(image, stubborn, mountPoints=[MOUNT], stopTimeout=10)
+        service = Service.create(server, podman, main, volumes=[VOLUME])
+        wait_for_numbers(service, 0)
+        old = service.container_id()
+        server.kill()
+    with installation.run():
+        run("backup", installation.data_dir, tmp_path / "backup.tar")
+        assert old not in podman("ps", "--quiet", "--no-trunc")
+    podman("rmi", "--force", "--ignore", image)
+
+
 @pytest.mark.parametrize("running", [True, False], ids=["running", "stopped"])
 def test_remove_volume(installation: Installation, writer: Service, running: bool) -> None:
     """Only a volume that no service uses can be removed."""
