@@ -361,6 +361,34 @@ def test_stopping_a_task_does_not_end_the_delay_between_attempts(tmp_path: Path)
         asyncio.run(keep(store))
 
 
+def test_new_deployment_does_not_inherit_the_delay(tmp_path: Path) -> None:
+    """AWS: updating the service "immediately returns the service to normal, non-throttled
+    operation"."""
+
+    async def keep(store: Store) -> None:
+        containers = UnstableContainers()
+        containers.error = PodmanUnavailable("this version doesn't work")
+        async with kept(store, containers, tmp_path) as keeper:
+            # The next delay would be 4 seconds.
+            await until(lambda: len(containers.attempts) == 3)
+            containers.error = None
+            store.update_service("home", "web", deploy=True)
+            keeper.wake()
+            await until(lambda: is_running(keeper))
+
+            containers.error = PodmanUnavailable("this fails only once")
+            store.update_service("home", "web", deploy=True)
+            keeper.wake()
+            await until(lambda: len(containers.attempts) == 5)
+            containers.error = None
+            await until(lambda: is_running(keeper))
+            assert containers.attempts[5] - containers.attempts[4] < 2
+
+    with closing(Store(tmp_path)) as store:
+        make_service(store)
+        asyncio.run(keep(store))
+
+
 def test_containers_stop_if_the_store_fails_while_they_run(tmp_path: Path) -> None:
     class BreakingStore(Store):
         broken = False

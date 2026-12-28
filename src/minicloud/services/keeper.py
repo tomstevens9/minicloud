@@ -132,11 +132,15 @@ class Keeper:
 
     async def _run(self) -> None:
         failures = 0
+        deployment = None
         while not self._closing:
             self._wake.clear()
             service = None
             try:
                 service = await self._read()
+                if service and service.deployment != deployment:
+                    # Like ECS, which doesn't hold the failures of an earlier one against it.
+                    deployment, failures = service.deployment, 0
                 if service is None or service.status is not Status.ACTIVE:
                     if await self._finish_deletion(service):
                         return
