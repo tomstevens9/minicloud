@@ -6,6 +6,7 @@ import json
 import logging
 import os
 import threading
+import time
 import uuid
 import zlib
 from collections import Counter
@@ -22,6 +23,7 @@ from minicloud.storage.space import Reservation, Space, full_disk_refused
 _log = logging.getLogger("minicloud.storage")
 
 _CHUNK = 1024 * 1024
+_TRY_AGAIN_AFTER = 10
 
 
 class Files:
@@ -116,10 +118,17 @@ class Files:
 
     def _remove_after_backup(self) -> None:
         # If the server stops first, the next start removes the files.
-        with self._backup_lock.for_removal(wait=True):
-            with self._lock:
-                names, self._postponed = self._postponed, set()
-            self._remove_files(names)
+        while True:
+            try:
+                with self._backup_lock.for_removal(wait=True):
+                    with self._lock:
+                        names, self._postponed = self._postponed, set()
+                    self._remove_files(names)
+                return
+            except OSError as error:
+                # Such as too many open files. Nobody else waits while there are postponed files.
+                _warn("could not wait for a backup, and will try again", error)
+            time.sleep(_TRY_AGAIN_AFTER)
 
     def _remove_files(self, names: set[str]) -> None:
         for name in names:
