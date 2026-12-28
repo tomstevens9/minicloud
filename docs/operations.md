@@ -256,7 +256,7 @@ It refuses to start while an [off-site backup](#backing-up-off-site) or another 
 
 ### The first upgrade
 
-An installation that follows this guide starts as a git clone. The first upgrade with this script replaces it by a link to `/opt/minicloud-releases/VERSION`, and moves the clone to `/opt/minicloud.before-releases`. Paths in service files and commands stay the same.
+An installation that follows this guide starts as a git clone. The first upgrade with this script replaces it by a link to `/opt/minicloud-releases/VERSION`, and moves the clone to `/opt/minicloud.before-releases`. Paths in service files and commands stay the same. It does this even if there is no newer version, so you can move first and upgrade later.
 
 This puts the clone back, with the version that it had. It keeps the data, so it only works if the format of the data hasn't changed since then:
 

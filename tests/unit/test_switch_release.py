@@ -100,6 +100,20 @@ def test_clone_is_kept_and_can_be_put_back(tmp_path: Path) -> None:
     assert is_moved(machine)
 
 
+def test_clone_can_be_moved_without_changing_the_version(tmp_path: Path) -> None:
+    """So that not everything changes at once."""
+    machine = make_machine(tmp_path)
+    before = machine.git("rev-parse", "HEAD")
+
+    result = machine.upgrade()
+
+    assert result.returncode == 0, result.stderr
+    assert is_moved(machine)
+    assert machine.running() == machine.installed()
+    assert machine.git("rev-parse", "HEAD") == before
+    assert "is installed already" in machine.upgrade().stdout
+
+
 @pytest.mark.parametrize("call", BEFORE)
 def test_failure_before_the_outage_changes_nothing(machine: Machine, call: str) -> None:
     moved = is_moved(machine)

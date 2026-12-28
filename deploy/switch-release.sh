@@ -120,7 +120,7 @@ END
 }
 
 has_containers() {
-  command -v podman > /dev/null && grep -q '^minicloud:' /etc/subuid
+  command -v podman > /dev/null && grep -q '^minicloud:' /etc/subuid 2> /dev/null
 }
 
 # Adds a line about this change to the log. A failure here must not stop anything.
