@@ -2,8 +2,8 @@
 
 import asyncio
 import sys
-from collections.abc import Callable, Iterator
-from contextlib import closing, contextmanager
+from collections.abc import AsyncIterator, Callable, Iterator
+from contextlib import asynccontextmanager, closing, contextmanager
 from dataclasses import replace
 from pathlib import Path
 from typing import Any, cast
@@ -14,6 +14,7 @@ from idle_services import make_services
 from minicloud.backup import back_up, restore
 from minicloud.identity import AccessKey, Identity
 from minicloud.parameters import Parameters
+from minicloud.podman import PodmanUnavailable
 from minicloud.services import (
     ContainerSettings,
     DefinitionSettings,
@@ -262,36 +263,105 @@ def test_keeper_ends_when_its_cluster_has_gone_too(tmp_path: Path) -> None:
         asyncio.run(keep(store))
 
 
-def test_containers_stop_if_the_store_fails_while_they_run(tmp_path: Path) -> None:
-    class Network:
-        async def watch(self) -> None:
-            await asyncio.sleep(100)
+class UnstableContainers:
+    """Their tasks run until they are told to stop, unless there is an error to raise."""
 
-        def close(self) -> None:
-            pass
+    def __init__(self) -> None:
+        self.error: Exception | None = None
+        self.attempts: list[float] = []
+        self.stopped = asyncio.Event()
 
-    class RunningContainers:
-        def __init__(self) -> None:
-            self.stopped = asyncio.Event()
+    async def remove_all(self) -> None:
+        pass
+
+    async def start_network(self) -> Any:
+        self.attempts.append(asyncio.get_running_loop().time())
+        if self.error:
+            raise self.error
+        self.stopped.clear()
+        return self
+
+    async def watch(self) -> None:
+        await asyncio.sleep(100)
+
+    def close(self) -> None:
+        pass
+
+    async def create(self, *_: object) -> None:
+        pass
+
+    async def start(self, *_: object) -> "asyncio.Task[bool]":
+        return asyncio.create_task(self.stopped.wait())
+
+    async def look_at(self, _: str) -> Ended:
+        return Ended(started=True, exit_code=0, out_of_memory=False)
+
+    async def stop(self, _: object) -> None:
+        self.stopped.set()
+
+
+class LocalImages:
+    async def find(self, *_: object) -> LocalImage:
+        return LocalImage("id", "digest")
+
+    pull = find
+
+
+@asynccontextmanager
+async def kept(store: Store, containers: Any, directory: Path) -> AsyncIterator[Keeper]:
+    shared = Shared(
+        store,
+        cast(Any, LocalImages()),
+        Volumes(directory, "test"),
+        lambda _: {},
+        lambda *_: True,
+    )
+    keeper = Keeper(store.get_service("home", "web"), containers, shared, print)
+    try:
+        yield keeper
+    finally:
+        keeper.close()
+        await keeper.wait_closed()
+
+
+def is_running(keeper: Keeper) -> bool:
+    return keeper.current is not None and keeper.current.started_at is not None
+
+
+def test_stopping_a_task_does_not_end_the_delay_between_attempts(tmp_path: Path) -> None:
+    """Podman may fail before there is another task."""
+
+    class Broken(UnstableContainers):
+        broken = False
+        cleanups = 0
 
         async def remove_all(self) -> None:
-            pass
+            if self.broken:
+                self.cleanups += 1
+                raise PodmanUnavailable("Podman doesn't work")
 
-        async def start_network(self) -> Network:
-            return Network()
+        async def stop(self, containers: object) -> None:
+            await super().stop(containers)
+            self.broken = True
 
-        async def create(self, *_: object) -> None:
-            pass
+    async def keep(store: Store) -> None:
+        containers = Broken()
+        async with kept(store, containers, tmp_path) as keeper:
+            await until(lambda: is_running(keeper))
+            assert keeper.current
+            keeper.stop_task(keeper.current.id, "someone asked for it")
+            await until(lambda: containers.broken)
+            await asyncio.sleep(0.5)
+            # The end of the task, and the first attempt after a second hasn't been made yet.
+            assert containers.cleanups <= 2
+            assert "someone asked for it" in str(keeper.stopped[0].stopped_reason)
 
-        async def start(self, *_: object) -> "asyncio.Task[bool]":
-            return asyncio.create_task(self.stopped.wait())
+    with closing(Store(tmp_path)) as store:
+        make_service(store)
+        asyncio.run(keep(store))
 
-        async def look_at(self, _: str) -> Ended:
-            return Ended(started=True, exit_code=0, out_of_memory=False)
 
-        async def stop(self, _: object) -> None:
-            self.stopped.set()
-
+def test_containers_stop_if_the_store_fails_while_they_run(tmp_path: Path) -> None:
     class BreakingStore(Store):
         broken = False
 
@@ -300,29 +370,14 @@ def test_containers_stop_if_the_store_fails_while_they_run(tmp_path: Path) -> No
                 raise OSError("the disk doesn't work")
             return super().get_service(cluster, name)
 
-    class LocalImages:
-        async def find(self, *_: object) -> LocalImage:
-            return LocalImage("id", "digest")
-
-        pull = find
-
     async def keep(store: BreakingStore) -> None:
-        containers = RunningContainers()
-        shared = Shared(
-            store,
-            cast(Any, LocalImages()),
-            Volumes(tmp_path, "test"),
-            lambda _: {},
-            lambda *_: True,
-        )
-        keeper = Keeper(store.get_service("home", "web"), cast(Any, containers), shared, print)
-        await until(lambda: keeper.current is not None and keeper.current.started_at is not None)
-        store.broken = True
-        keeper.wake()
-        async with asyncio.timeout(5):
-            await containers.stopped.wait()
-        keeper.close()
-        await keeper.wait_closed()
+        containers = UnstableContainers()
+        async with kept(store, containers, tmp_path) as keeper:
+            await until(lambda: is_running(keeper))
+            store.broken = True
+            keeper.wake()
+            async with asyncio.timeout(5):
+                await containers.stopped.wait()
 
     with closing(BreakingStore(tmp_path)) as store:
         make_service(store)

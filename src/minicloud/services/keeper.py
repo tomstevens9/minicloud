@@ -235,7 +235,6 @@ class Keeper:
             if not self._closing:
                 await self._wake.wait()
             return None
-        self._user_reason = None
         # Those of another family are no longer shown.
         self.logs = {key: log for key, log in self.logs.items() if key[0] == service.family}
         self.current = Task(
@@ -448,6 +447,8 @@ class Keeper:
         )
         self.stopped = (stopped, *self.stopped)[:_MAX_STOPPED]
         self.current = None
+        # Podman may fail before there is another task, and this would then end every delay at once.
+        self._user_reason = None
         if any(not volume.shared for volume in definition.settings.volumes):
             await self._shared.volumes.remove_scratch(task.id)
 
