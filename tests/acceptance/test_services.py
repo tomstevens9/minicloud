@@ -347,6 +347,27 @@ def test_create_service_again(ecs: ECSClient, cluster: str) -> None:
     assert_error(caught.value, "InvalidParameterException")
 
 
+def test_desired_count_is_required(ecs: ECSClient, cluster: str) -> None:
+    """AWS: "This is required if schedulingStrategy is REPLICA or isn't specified"."""
+    settings: Any = {"deploymentConfiguration": ONE_AT_A_TIME}
+    definition = register(ecs, new_name())["taskDefinitionArn"]
+    with pytest.raises(ClientError) as caught:
+        ecs.create_service(
+            cluster=cluster, serviceName=new_name(), taskDefinition=definition, **settings
+        )
+    assert_error(caught.value, "InvalidParameterException")
+    assert ecs.list_services(cluster=cluster)["serviceArns"] == []
+
+
+@pytest.mark.parametrize("token", ["a" * 37, "with space", "é"], ids=["long", "space", "accent"])
+def test_invalid_client_token(ecs: ECSClient, cluster: str, token: str) -> None:
+    """AWS: "Up to 36 ASCII characters in the range of 33-126 (inclusive) are allowed"."""
+    with pytest.raises(ClientError) as caught:
+        create_service(ecs, cluster, clientToken=token)
+    assert_error(caught.value, "InvalidParameterException")
+    assert ecs.list_services(cluster=cluster)["serviceArns"] == []
+
+
 def test_update_service(ecs: ECSClient, cluster: str) -> None:
     family = new_name()
     first, second = (register(ecs, family)["taskDefinitionArn"] for _ in range(2))
@@ -368,6 +389,10 @@ def test_delete_service(ecs: ECSClient, cluster: str) -> None:
     with pytest.raises(ClientError) as caught:
         ecs.update_service(cluster=cluster, service=name, desiredCount=0)
     assert_error(caught.value, "ServiceNotActiveException")
+    # DeleteService has no such error.
+    with pytest.raises(ClientError) as caught:
+        ecs.delete_service(cluster=cluster, service=name)
+    assert_error(caught.value, "ServiceNotFoundException")
     assert create_service(ecs, cluster, serviceName=name)["status"] == "ACTIVE"
 
 

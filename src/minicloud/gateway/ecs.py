@@ -309,12 +309,18 @@ def _create_service(call: _Call) -> object:
     _check_service(call)
     if "deploymentConfiguration" not in call.given:
         raise not_implemented("A deploymentConfiguration with AWS's defaults")
+    desired_count = _desired_count(call)
+    if desired_count is None:
+        raise invalid("desiredCount is required.")
+    token = text(call.given, "clientToken") if "clientToken" in call.given else None
+    if token is not None and not re.fullmatch(r"[!-~]{0,36}", token):
+        raise invalid("A clientToken may have 36 ASCII characters, and no spaces.")
     created = call.component.create_service(
         cluster,
         name,
         _definition(call, text(call.given, "taskDefinition")),
-        _desired_count(call) or 0,
-        text(call.given, "clientToken") if "clientToken" in call.given else None,
+        desired_count,
+        token,
     )
     return {"service": _describe_service(call, created)}
 

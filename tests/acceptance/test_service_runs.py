@@ -6,6 +6,7 @@ outlives a kill.
 
 from __future__ import annotations
 
+import base64
 import re
 import shutil
 import socket
@@ -198,6 +199,41 @@ def test_program_that_does_not_exist(create: Callable[..., Service], image: str)
     stopped = service.wait_for_stopped_task()
     assert stopped["stopCode"] == "TaskFailedToStart"
     assert "/missing" in stopped["stoppedReason"]
+
+
+def test_only_a_new_deployment_uses_a_newer_image(
+    create: Callable[..., Service], server: Server, podman: Callable[..., str], image: str
+) -> None:
+    """A restart uses the one that is there, even if the tag is that of another by now."""
+    service = create(container(image))
+    first = service.wait_for_task()
+    [before] = service.tasks()[0]["containers"]
+
+    name = f"newer-{time.time_ns()}"
+    podman("run", f"--name={name}", image, "true")
+    try:
+        podman("commit", "--quiet", "--change=ENV NEWER=yes", name, f"localhost/{name}")
+    finally:
+        podman("rm", "--force", name)
+    [data] = server.ecr().get_authorization_token()["authorizationData"]
+    credentials = base64.b64decode(data["authorizationToken"]).decode()
+    try:
+        podman(
+            *("push", "--quiet", "--tls-verify=false", f"--creds={credentials}"),
+            *(f"localhost/{name}", image),
+        )
+    finally:
+        podman("rmi", f"localhost/{name}")
+
+    service.podman("kill", service.container_id())
+    second = service.wait_for_task(other_than=first)
+    assert "NEWER" not in service.run(READ_ENVIRONMENT)
+    assert service.tasks()[0]["containers"][0]["imageDigest"] == before["imageDigest"]
+
+    service.update(forceNewDeployment=True)
+    service.wait_for_task(other_than=second)
+    assert service.run(READ_ENVIRONMENT)["NEWER"] == "yes"
+    assert service.tasks()[0]["containers"][0]["imageDigest"] != before["imageDigest"]
 
 
 # Volumes

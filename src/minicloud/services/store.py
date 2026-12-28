@@ -216,7 +216,10 @@ class Store:
     def delete_service(self, cluster: str, name: str, *, force: bool = False) -> Service:
         """It is draining until finish_deletion(). Without `force`, it may not want any task."""
         with self._database.transaction() as rows:
-            service = _find_active(rows, cluster, name)
+            _find_cluster(rows, cluster)
+            service = _find_service(rows, cluster, name)
+            if service.status is Status.INACTIVE:
+                raise ServiceNotFound("Service not found.")
             if service.desired_count and not force:
                 raise InvalidSetting(
                     "The service cannot be stopped while it is scaled above 0. Set its "
