@@ -1,5 +1,5 @@
 .DEFAULT_GOAL := check
-.PHONY: setup check format-check lint types dead-code workflows test unit acceptance docs fix
+.PHONY: setup check quick static format-check lint types dead-code workflows test unit acceptance docs fix
 
 UV := uv run --quiet
 # How many tests run at once. 0 runs them one by one. Those with containers need the most memory.
@@ -8,7 +8,12 @@ WORKERS ?= 2
 setup: ## Install dependencies and create or update uv.lock
 	uv sync
 
-check: format-check lint types dead-code workflows test ## Everything that must pass before work is done
+check: static test ## Everything that must pass before work is done
+
+quick: static ## For use while working: all static checks, and the unit tests that can run in parallel
+	@$(UV) pytest -n $(WORKERS) -m "not alone" tests/unit
+
+static: format-check lint types dead-code workflows ## Every check that isn't a test
 
 format-check:
 	@$(UV) ruff format --check --quiet . || { echo "Formatting: run 'make fix'"; exit 1; }

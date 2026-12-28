@@ -8,11 +8,14 @@ AWS-compatible object storage, identity and functions in Python. `SPEC.md` defin
 
 - `make setup`: install dependencies
 - `make check`: formatting, lint, types, dead code, GitHub workflows and all tests
+- `make quick`: the same static checks and nearly all unit tests, in about 2 minutes. No acceptance tests
 - `make fix`: apply formatting and safe lint fixes
 - `make acceptance`: only the tests with real clients
 - `uv run pytest path/to/test.py -k name`: one test
 
-Work is finished only when `make check` passes. If it can't pass, say so and show the failure.
+While working, run `make quick` and the acceptance tests of what you changed, not all of `make check`: it takes about 45 minutes.
+
+Work is finished only when everything in `make check` passes, here or in CI on the pull request, which runs the same checks and tests in about 7 minutes. Until then, say that it hasn't passed yet. If it can't pass, say so and show the failure.
 
 ## Rules
 

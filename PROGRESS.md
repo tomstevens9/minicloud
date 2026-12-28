@@ -93,6 +93,7 @@ been fixed. What the server itself lacks belongs in "Known gaps".
 - **All the tests take about 42 minutes** here with two at once, and more than an hour one after the
   other. With three at once they took 32, but the fault of the installed service below came up. The
   slowest are Terraform (22 minutes), and `test_schedule_runs.py`, which waits for real minutes to pass.
+  `make quick` takes about 2, but has no acceptance tests. CI runs everything in about 7.
 - **This machine has too little memory to run many suites at once:** 5.9 GB and no swap. With three at
   once, the kernel killed one of them and the user session's `dbus`. Two at once are fine, but not beside
   an image build or the tests of another session: on 27 December 2026 that ended the user's systemd
@@ -110,7 +111,8 @@ been fixed. What the server itself lacks belongs in "Known gaps".
   27 December looked the same, but the log wasn't kept. crun turns the controller on in the group
   of `minicloud.service` only while there is a container. The kernel refuses that while a process is in
   that group itself, which may be the cause, but it isn't proven: neither restarting the service nor
-  starting other containers beside it brought the fault back.
+  starting other containers beside it brought the fault back. See
+  [issue 21](https://github.com/tomstevens9/minicloud/issues/21).
 - **`test_databases.py::test_invalid_settings` can fail** if a database from the test before it is still
   being deleted, because it compares the lists before and after.
 - **Replaced images of services stay in Podman's store** until someone runs `podman image prune`. Copying
