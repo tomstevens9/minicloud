@@ -187,9 +187,9 @@ class Containers:
             await asyncio.wait([following, running], return_when=asyncio.FIRST_COMPLETED)
         finally:
             running.cancel()
-            # It fails if the container has gone.
-            with suppress(PodmanUnavailable, asyncio.CancelledError):
-                await running
+            # It fails if the container has gone. Unlike suppressing all errors, this doesn't
+            # suppress that this task is cancelled now.
+            await asyncio.gather(running, return_exceptions=True)
         return following
 
     async def stop(self, containers: Sequence[str]) -> None:

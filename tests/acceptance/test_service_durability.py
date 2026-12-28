@@ -24,11 +24,13 @@ if TYPE_CHECKING:
 
 pytestmark = [pytest.mark.timeout(240), pytest.mark.usefixtures("function_runtime")]
 
+# With everything that a name may have
+NAME = "My-data_1.x"
 VOLUME = {
-    "name": "data",
+    "name": NAME,
     "dockerVolumeConfiguration": {"scope": "shared", "autoprovision": True, "driver": "local"},
 }
-MOUNT = {"sourceVolume": "data", "containerPath": "/data"}
+MOUNT = {"sourceVolume": NAME, "containerPath": "/data"}
 # Counts in SQLite, which must never have a gap.
 WRITER = """
 import sqlite3, time
@@ -190,17 +192,17 @@ def test_remove_volume(installation: Installation, writer: Service, running: boo
     with installation.run() as server:
         service = writer.on(server)
         service.wait_for_task()
-        run("remove-volume", directory, "data", status=1)
+        run("remove-volume", directory, NAME, status=1)
         run("remove-volume", directory, "missing", status=1)
-        run("remove-volume", directory, "../volumes/data", status=1)
+        run("remove-volume", directory, f"../volumes/{NAME}", status=1)
         service.run("open('/data/marker', 'w'); print('null')")
         service.update(desiredCount=0)
         wait_until(lambda: not service.containers(), "no container is left")
         if running:
-            run("remove-volume", directory, "data")
+            run("remove-volume", directory, NAME)
     if not running:
-        run("remove-volume", directory, "data")
-    assert not list((directory / "services").glob("*/data"))
+        run("remove-volume", directory, NAME)
+    assert not list((directory / "services").glob(f"*/{NAME}"))
     assert not list((directory / "services").glob("removed-*"))
     with installation.run() as server:
         service = writer.on(server)

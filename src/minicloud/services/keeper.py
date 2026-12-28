@@ -19,7 +19,7 @@ from starlette.concurrency import run_in_threadpool
 
 from minicloud.podman import PodmanUnavailable
 from minicloud.services.containers import Containers, Images, LocalImage, Log, Network
-from minicloud.services.errors import ServiceNotFound
+from minicloud.services.errors import ClusterNotFound, ServiceNotFound
 from minicloud.services.models import (
     ContainerState,
     Definition,
@@ -169,7 +169,7 @@ class Keeper:
             return await run_in_threadpool(
                 self._shared.store.get_service, self._cluster, self._name
             )
-        except ServiceNotFound:
+        except (ClusterNotFound, ServiceNotFound):
             return None
 
     async def _finish_deletion(self, service: Service | None) -> bool:
@@ -281,6 +281,9 @@ class Keeper:
                     code, reason = error.code, error.reason
                 elif error:
                     reason = f"{error or type(error).__name__}"[:_MAX_REASON]
+            elif error := replaced.exception():
+                # The store can't be read. Whatever looks at it next deals with that.
+                code, reason = StopCode.BY_SERVICE, f"The service can't be looked up: {error!r}"
             else:
                 code, reason = replaced.result()
         finally:

@@ -3,7 +3,7 @@
 import asyncio
 import sys
 from collections.abc import Callable, Iterator
-from contextlib import closing
+from contextlib import closing, contextmanager
 from dataclasses import replace
 from pathlib import Path
 from typing import Any, cast
@@ -11,6 +11,7 @@ from typing import Any, cast
 import pytest
 from idle_services import make_services
 
+from minicloud.backup import back_up, restore
 from minicloud.identity import AccessKey, Identity
 from minicloud.parameters import Parameters
 from minicloud.services import (
@@ -26,11 +27,12 @@ from minicloud.services import (
     remove_volume,
 )
 from minicloud.services.addresses import _parse_ipv4, _parse_ipv6, own_addresses
-from minicloud.services.containers import MAX_LOG, Containers, Log, full_name
+from minicloud.services.containers import MAX_LOG, Containers, Ended, LocalImage, Log, full_name
 from minicloud.services.definitions import check, from_json, to_json
 from minicloud.services.keeper import Keeper, Shared
 from minicloud.services.snapshot import FilesLock
-from minicloud.services.store import Store
+from minicloud.services.store import DATABASE, Store
+from minicloud.services.volumes import Volumes
 
 FIB_TRIE = """Main:
   +-- 0.0.0.0/0 3 0 5
@@ -238,3 +240,148 @@ def test_only_shared_volumes_are_in_use(tmp_path: Path, monkeypatch: pytest.Monk
         store.update_service("home", "web", definition=("web", None))
         with pytest.raises(InvalidSetting):
             remove_volume(tmp_path, "data")
+
+
+def test_keeper_ends_when_its_cluster_has_gone_too(tmp_path: Path) -> None:
+    class NoContainers:
+        async def remove_all(self) -> None:
+            pass
+
+    async def keep(store: Store) -> None:
+        deleted = asyncio.Event()
+        service = store.get_service("home", "web")
+        store.finish_deletion(store.delete_service("home", "web", force=True))
+        store.delete_cluster("home")
+        shared = Shared(store, *cast(Any, [None] * 4))
+        Keeper(service, cast(Any, NoContainers()), shared, deleted.set)
+        async with asyncio.timeout(5):
+            await deleted.wait()
+
+    with closing(Store(tmp_path)) as store:
+        make_service(store)
+        asyncio.run(keep(store))
+
+
+def test_containers_stop_if_the_store_fails_while_they_run(tmp_path: Path) -> None:
+    class Network:
+        async def watch(self) -> None:
+            await asyncio.sleep(100)
+
+        def close(self) -> None:
+            pass
+
+    class RunningContainers:
+        def __init__(self) -> None:
+            self.stopped = asyncio.Event()
+
+        async def remove_all(self) -> None:
+            pass
+
+        async def start_network(self) -> Network:
+            return Network()
+
+        async def create(self, *_: object) -> None:
+            pass
+
+        async def start(self, *_: object) -> "asyncio.Task[bool]":
+            return asyncio.create_task(self.stopped.wait())
+
+        async def look_at(self, _: str) -> Ended:
+            return Ended(started=True, exit_code=0, out_of_memory=False)
+
+        async def stop(self, _: object) -> None:
+            self.stopped.set()
+
+    class BreakingStore(Store):
+        broken = False
+
+        def get_service(self, cluster: str, name: str) -> Any:
+            if self.broken:
+                raise OSError("the disk doesn't work")
+            return super().get_service(cluster, name)
+
+    class LocalImages:
+        async def find(self, *_: object) -> LocalImage:
+            return LocalImage("id", "digest")
+
+        pull = find
+
+    async def keep(store: BreakingStore) -> None:
+        containers = RunningContainers()
+        shared = Shared(
+            store,
+            cast(Any, LocalImages()),
+            Volumes(tmp_path, "test"),
+            lambda _: {},
+            lambda *_: True,
+        )
+        keeper = Keeper(store.get_service("home", "web"), cast(Any, containers), shared, print)
+        await until(lambda: keeper.current is not None and keeper.current.started_at is not None)
+        store.broken = True
+        keeper.wake()
+        async with asyncio.timeout(5):
+            await containers.stopped.wait()
+        keeper.close()
+        await keeper.wait_closed()
+
+    with closing(BreakingStore(tmp_path)) as store:
+        make_service(store)
+        asyncio.run(keep(store))
+
+
+def test_start_of_a_container_can_always_be_cancelled(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Also while it cleans up, because the container has ended at once."""
+    cleaning = asyncio.Event()
+
+    async def podman(*_: str) -> str:
+        try:
+            await asyncio.sleep(100)
+        finally:
+            cleaning.set()
+            await asyncio.sleep(0.05)
+        return ""
+
+    class Process:
+        stdout = stderr = None
+
+        async def wait(self) -> int:
+            return 0
+
+    async def start(_: object) -> Process:
+        return Process()
+
+    async def cancel() -> None:
+        containers = Containers("server", "home/web", cast(Outside, None))
+        starting = asyncio.create_task(containers.start("web", Log()))
+        await cleaning.wait()
+        starting.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await starting
+
+    module = sys.modules[Containers.__module__]
+    monkeypatch.setattr(module, "podman", podman)
+    monkeypatch.setattr(module, "start", start)
+    asyncio.run(cancel())
+
+
+def test_backup_with_any_name_of_a_volume_can_be_restored(tmp_path: Path) -> None:
+    data, backup, copy = tmp_path / "data", tmp_path / "backup.tar", tmp_path / "copy"
+    data.mkdir()
+    name = "My-photos_2.old"
+    with closing(Store(data / "services")) as store:
+        make_service(store, Volume(name, shared=True))
+        volume = data / "services" / "volumes" / name
+        volume.mkdir(parents=True)
+        # As after restoring, so that this needs no Podman.
+        (volume / "backup.tar").write_bytes(b"files")
+
+        @contextmanager
+        def of_services(directory: Path, _: Path) -> Iterator[dict[str, tuple[Path, int]]]:
+            yield {
+                DATABASE: (directory / DATABASE, (directory / DATABASE).stat().st_size),
+                f"volumes/{name}/backup.tar": (volume / "backup.tar", 5),
+            }
+
+        back_up(data, backup, {"services": of_services})
+    restore(copy, backup)
+    assert (copy / "services" / "volumes" / name / "backup.tar").read_bytes() == b"files"
