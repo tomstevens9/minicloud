@@ -46,6 +46,8 @@ lib=$MACHINE/var/lib/minicloud
 _COMMANDS = {
     "id": "echo 0",
     "sleep": "",
+    # How often to ask whether the server is healthy.
+    "seq": "echo 1 2 3",
     "sync": "",
     "install": 'mkdir -p "${@: -1}"',
     "runuser": 'shift 3; exec "$@"',

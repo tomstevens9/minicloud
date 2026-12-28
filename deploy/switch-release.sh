@@ -93,6 +93,9 @@ as_server() {
 with_settings() {
   local unit=minicloud-check-$BASHPID.service status=0
   mkdir -p /run/systemd/system
+  # If systemd can't even start it, those from the last time would still be there.
+  rm -f "$checks/output" "$checks/errors"
+  touch "$checks/output" "$checks/errors"
   # A percent sign has a meaning there, and can be in an IPv6 address.
   cat > "/run/systemd/system/$unit" <<END
 [Service]

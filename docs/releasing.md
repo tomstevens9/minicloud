@@ -69,6 +69,6 @@ If it fails because "Check" hasn't passed, run it again once it has. If the tag 
 
 ## Changing how upgrades work
 
-[`deploy/upgrade.sh`](../deploy/upgrade.sh) of the version that is installed only chooses the new version and gets its files. Then it runs [`deploy/switch-release.sh`](../deploy/switch-release.sh) of the new version, so changes there apply to the release that has them. Every older version runs it with the same arguments, so don't change what those mean.
+`deploy/upgrade.sh` of the version that is installed only chooses the new version and gets its files. Then it runs `deploy/switch-release.sh` of the new version, so changes there apply to the release that has them. Every older version runs it with the same arguments, so don't change what those mean.
 
 When going back, both are those of the newer version. Test changes with `tests/unit/test_switch_release.py`, which ends an upgrade at every step.

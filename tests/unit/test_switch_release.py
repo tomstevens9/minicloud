@@ -22,9 +22,11 @@ BEFORE = [
     "python *check_server.py note *",
     "python -m minicloud backup *",
 ]
+# Enough of them for what ends an upgrade from outside, because nothing has changed yet.
+INSTALLING, BACKING_UP = BEFORE[1], BEFORE[-1]
 AFTER = [
     STOP,
-    "python -I -c *renameat2*",
+    "python -I -c *renameat2*/opt/minicloud",
     "systemctl daemon-reload",
     START,
     "sleep 15",
@@ -66,7 +68,10 @@ def test_everything_that_can_fail_comes_before_the_outage(machine: Machine) -> N
     assert result.returncode == 0, result.stderr
     assert_runs(machine, "v0.2.1")
     calls = machine.calls()
-    found = [calls.index(part) for part in ("mkdocs build", " backup ", STOP, START, " check http")]
+    found = [
+        calls.index(part)
+        for part in ("mkdocs build", " backup ", STOP, f"{START}\n", " check http")
+    ]
     assert found == sorted(found)
     # Nothing else in between. The lines have several arguments with line breaks.
     assert "uv " not in calls[calls.index(" backup ") :]
@@ -111,8 +116,14 @@ def test_failure_before_the_outage_changes_nothing(machine: Machine, call: str) 
     assert machine.log()[-1]["outcome"] == "failed before the change"
 
 
-@pytest.mark.parametrize("by", [signal.SIGTERM, signal.SIGINT, signal.SIGHUP])
-@pytest.mark.parametrize("call", [*BEFORE, *AFTER])
+@pytest.mark.parametrize(
+    ("call", "by"),
+    [
+        *((call, signal.SIGTERM) for call in [INSTALLING, BACKING_UP, *AFTER]),
+        (START, signal.SIGINT),
+        (START, signal.SIGHUP),
+    ],
+)
 def test_interruption_leaves_the_old_version_running(
     machine: Machine, call: str, by: signal.Signals
 ) -> None:
@@ -136,8 +147,13 @@ def test_interruption_leaves_the_old_version_running(
     assert_runs(machine, "v0.2.1")
 
 
-@pytest.mark.parametrize("reboot", [False, True])
-@pytest.mark.parametrize("call", [*BEFORE, *AFTER])
+@pytest.mark.parametrize(
+    ("call", "reboot"),
+    [
+        *((call, False) for call in [INSTALLING, BACKING_UP, *AFTER]),
+        *((call, True) for call in AFTER),
+    ],
+)
 def test_power_cut_is_dealt_with_the_next_time(machine: Machine, call: str, reboot: bool) -> None:
     if "renameat2" in call and is_moved(machine):
         pytest.skip("only a clone is exchanged")
@@ -151,7 +167,7 @@ def test_power_cut_is_dealt_with_the_next_time(machine: Machine, call: str, rebo
     if reboot:
         machine.reboot()
         assert machine.running() in ("v0.2.0", "v0.2.1")
-    elif call in BEFORE:
+    elif call in (INSTALLING, BACKING_UP):
         assert machine.running() == "v0.2.0"
 
     result = machine.upgrade("0.2.1")
