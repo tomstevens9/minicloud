@@ -209,6 +209,7 @@ def test_object_overwritten_during_a_backup_survives_a_failure_to_wait_for_it(
             assert reader.read() == b"new body"
 
 
+@pytest.mark.alone
 def test_backup_on_the_same_disk_leaves_space_for_the_server(
     data_dir: Path, tmp_path: Path
 ) -> None:

@@ -2,6 +2,8 @@
 .PHONY: setup check format-check lint types dead-code workflows test unit acceptance docs fix
 
 UV := uv run --quiet
+# How many tests run at once. 0 runs them one by one. Those with containers need the most memory.
+WORKERS ?= 2
 
 setup: ## Install dependencies and create or update uv.lock
 	uv sync
@@ -24,13 +26,16 @@ workflows: ## Security mistakes in GitHub Actions
 	@$(UV) zizmor --offline --quiet .github
 
 test:
-	@$(UV) pytest
+	@$(UV) pytest -m alone
+	@$(UV) pytest -n $(WORKERS) -m "not alone"
 
 unit: ## Everything but the acceptance tests
-	@$(UV) pytest tests/unit
+	@$(UV) pytest -m alone tests/unit
+	@$(UV) pytest -n $(WORKERS) -m "not alone" tests/unit
 
 acceptance: ## Only the tests with real clients
-	@$(UV) pytest tests/acceptance
+	@$(UV) pytest -m alone tests/acceptance
+	@$(UV) pytest -n $(WORKERS) -m "not alone" tests/acceptance
 
 docs: ## Build the doc site in the directory site
 	@uv run --quiet --locked --isolated --only-group docs mkdocs build --strict

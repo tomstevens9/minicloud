@@ -52,17 +52,19 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # The acceptance tests take too long for one job. The first of theirs has every file that
-        # the others don't.
+        # The acceptance tests take too long for one job, so these are of about the same length. The
+        # first of theirs has every file that the others don't.
         suite:
           - { name: unit, tests: tests/unit }
-          - { name: acceptance, tests: "tests/acceptance --ignore-glob=*/test_console* --ignore-glob=*/test_database* --ignore-glob=*/test_service* --ignore-glob=*/test_terraform*" }
+          - { name: acceptance, tests: "tests/acceptance --ignore-glob=*/test_console* --ignore-glob=*/test_database* --ignore-glob=*/test_event* --ignore-glob=*/test_function* --ignore-glob=*/test_image_tools* --ignore-glob=*/test_schedule_runs* --ignore-glob=*/test_service* --ignore-glob=*/test_terraform*" }
+          - { name: functions, tests: "tests/acceptance/test_event*.py tests/acceptance/test_function*.py tests/acceptance/test_image_tools.py" }
+          - { name: schedules, tests: "tests/acceptance/test_schedule_runs.py" }
           - { name: services, tests: "tests/acceptance/test_service*.py" }
           - { name: console, tests: "tests/acceptance/test_console*.py" }
           - { name: databases, tests: "tests/acceptance/test_database*.py" }
           - { name: terraform, tests: "tests/acceptance/test_terraform.py --deselect=tests/acceptance/test_terraform.py::test_databases --deselect=tests/acceptance/test_terraform.py::test_services" }
-          - { name: terraform databases, tests: "tests/acceptance/test_terraform.py::test_databases" }
-          - { name: terraform services, tests: "tests/acceptance/test_terraform.py::test_services" }
+          # All four at once, because the provider spends minutes waiting in each.
+          - { name: terraform waits, tests: "tests/acceptance/test_terraform.py::test_databases tests/acceptance/test_terraform.py::test_services -n 4 --dist=load" }
         # The oldest version we support, and the newest.
         python: ["3.12", "3.14"]
     env:

@@ -90,22 +90,27 @@ needed, and why Home Assistant, UpSnap and Omada stay outside.
 What makes the work slow or error-prone, to be dealt with later. Add to it as you go, and remove what has
 been fixed. What the server itself lacks belongs in "Known gaps".
 
-- **All the tests take about 40 minutes one after the other** here, and 15 in CI. The slowest are
-  Terraform (12 minutes), and `test_schedule_runs.py`, which waits for real minutes to pass.
+- **All the tests take about 42 minutes** here with two at once, and more than an hour one after the
+  other. With three at once they took 32, but the fault of the installed service below came up. The
+  slowest are Terraform (22 minutes), and `test_schedule_runs.py`, which waits for real minutes to pass.
 - **This machine has too little memory to run many suites at once:** 5.9 GB and no swap. With three at
   once, the kernel killed one of them and the user session's `dbus`. Two at once are fine, but not beside
   an image build or the tests of another session: on 27 December 2026 that ended the user's systemd
-  manager, and Podman can't start containers until root has started that again. `make check`
-  runs them one after the other, and nothing in the repository helps with running some side by side.
+  manager, and Podman can't start containers until root has started that again. `make test` runs two
+  tests at once, so check first that no other session runs a suite.
 - **SIGTERM and Ctrl+C stop the server in different ways.** SIGTERM cancels every task, and Ctrl+C lets
   them finish. A bug hid in that difference during milestone 10, and nearly all tests use SIGTERM.
 - **The `review-branch` skill compares with `main`,** but the local `main` isn't updated when a pull
   request is merged. The diff then has older changes in it. `origin/main` would be right.
-- **The installed service sometimes can't run functions or databases** in `test_function_installation.py`
-  and `test_database_installation.py`. On 27 December 2026, crun reported `opening file memory.max for
-  writing: No such file or directory`, for as long as the service ran. So its control group had no memory
-  controller. It has happened only while two of these test machines ran at once, and the cause isn't
-  known. A failure in CI on the same day looked the same, but the log wasn't kept.
+- **The installed service sometimes can't run containers** in the tests that install it in a machine, such
+  as `test_function_installation.py`. crun reports `opening file memory.max for writing: No such file or
+  directory`, for as long as the service runs. So the control group of the container has no memory
+  controller. It happened while two of these machines ran at once, and on 28 December 2026 with one
+  machine and three workers. The same tests then passed alone. A failure in CI on
+  27 December looked the same, but the log wasn't kept. crun turns the controller on in the group
+  of `minicloud.service` only while there is a container. The kernel refuses that while a process is in
+  that group itself, which may be the cause, but it isn't proven: neither restarting the service nor
+  starting other containers beside it brought the fault back.
 - **`test_databases.py::test_invalid_settings` can fail** if a database from the test before it is still
   being deleted, because it compares the lists before and after.
 - **Replaced images of services stay in Podman's store** until someone runs `podman image prune`. Copying
@@ -116,7 +121,7 @@ been fixed. What the server itself lacks belongs in "Known gaps".
 ## Working on this machine
 
 - The first run of `test_terraform.py` downloads about 250 MB and keeps it in
-  `~/.cache`. Its tests take about 12 minutes, mostly
+  `~/.cache`. Its tests take about 22 minutes, mostly
   because the provider waits for more than a minute after each change of a database.
 - The tests in `test_installation.py`, `test_function*.py`, `test_database*.py`,
   `test_service*.py` and `test_console*.py` need Podman, and the

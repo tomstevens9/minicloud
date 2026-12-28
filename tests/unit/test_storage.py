@@ -260,7 +260,8 @@ def test_reading_across_parts_from_any_position(storage: Storage, last: bytes) -
     whole = b"".join(bodies)
     put_in_parts(storage, bodies)
     edges = [0, MIN_PART, 2 * MIN_PART, len(whole)]
-    positions = {edge + step for edge in edges for step in (-1, 0, 1)} & set(range(len(whole) + 1))
+    near = {edge + step for edge in edges for step in (-1, 0, 1)}
+    positions = {position for position in near if 0 <= position <= len(whole)}
 
     info, reader = storage.open_object("bucket", "key")
     with reader:
