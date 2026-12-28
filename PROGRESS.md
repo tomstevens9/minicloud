@@ -89,6 +89,8 @@ needed, and why Home Assistant, UpSnap and Omada stay outside.
   of services while they write.
 - What AWS returns from GetFunctionCodeSigningConfig for a function without code signing has not been
   checked. We return only the function's name, which the `hashicorp/aws` provider accepts.
+- `make crash` covers what needs no containers: not databases, services or volumes. It kills processes,
+  which isn't a power cut. `tests/unit/crashing/flushes.py` looks for missing flushes, with strace.
 
 ## Pain points
 
