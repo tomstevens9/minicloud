@@ -219,15 +219,59 @@ The [changelog](../CHANGELOG.md) says what each release changes, and whether you
 /opt/minicloud/.venv/bin/python -m minicloud --version
 ```
 
-If `/opt/minicloud` is a git clone, this changes to version 0.2.0:
+If `/opt/minicloud` is a git clone, this changes to version 0.2.0. Run it where it isn't interrupted if your connection drops, such as in `tmux`:
 
 ```
 bash /opt/minicloud/deploy/upgrade.sh 0.2.0
 ```
 
-Without a version, it installs the newest version of the branch that is checked out, which can have changes that haven't been released. `upgrade.sh main` changes from a release to the branch `main`.
+Without a version, it installs the newest version of the branch that is installed, which can have changes that haven't been released. `upgrade.sh main` changes from a release to the branch `main`.
 
-The script does all of the steps below. If one fails before the new version starts, it puts the old one back. It refuses to start while an [off-site backup](#backing-up-off-site) is running, or another upgrade.
+### What the script does
+
+While the old version keeps running, it:
+
+1. Checks that the release is published on GitHub, and installs it in a directory of its own, `/opt/minicloud-releases/v0.2.0`. It also builds the images for containers that are missing.
+2. Checks that the new version accepts the settings and the data. It upgrades copies of the metadata databases, and says if the format of the data changes. If you run it in a terminal, it then asks whether to continue.
+3. Checks that nobody has edited the service files that it would replace. Use `systemctl edit minicloud` for your own changes, which it leaves alone. It shows new firewall rules, but never installs them.
+4. Tries the smoke test on the old version, and notes which databases and services are running.
+5. Makes a backup in `/var/backups/minicloud`, such as `2026-12-28-120000-before-v0.2.0.tar`.
+
+Then it stops the server, points `/opt/minicloud` to the new version, updates the service files that are installed, and starts the server. Databases and services are down for as long as this takes. Afterwards it:
+
+1. Waits until the health check says `ok`, and still does 15 seconds later.
+2. Runs the smoke test: it creates a bucket, stores and reads an object, and runs a function if this machine can. Then it removes them again. It uses the admin's key for this. The databases and services from before must be running again too. What didn't work before the upgrade doesn't have to work now.
+3. Removes older versions and backups. It keeps this version and the two before, and the last three backups that it made itself.
+
+It refuses to start while an [off-site backup](#backing-up-off-site) or another upgrade is running.
+
+### When an upgrade fails
+
+- **Before the server is stopped,** nothing changes. The old version is still running.
+- **After that, the script puts the old version back** and starts it, with everything that was written in the meantime. It does the same if you press Ctrl+C.
+- **If the new version was started and changes the format of the data,** the old one can't be used without a backup. **Everything written since that backup would be lost,** so the script leaves this to you, and prints the commands for it.
+- **If the machine lost power,** run the script again. It first finishes or undoes what was interrupted.
+
+`/var/log/minicloud-deployments.jsonl` has a line for each attempt, with the time, both versions, the result, the reason and the backup.
+
+### The first upgrade
+
+An installation that follows this guide starts as a git clone. The first upgrade with this script replaces it by a link to `/opt/minicloud-releases/VERSION`, and moves the clone to `/opt/minicloud.before-releases`. Paths in service files and commands stay the same.
+
+This puts the clone back, with the version that it had. It keeps the data, so it only works if the format of the data hasn't changed since then:
+
+```
+systemctl stop minicloud
+rm /opt/minicloud
+mv /opt/minicloud.before-releases /opt/minicloud
+cp /opt/minicloud/deploy/minicloud.service /etc/systemd/system/
+systemctl daemon-reload
+systemctl start minicloud
+```
+
+Don't use the clone while it is in the other place, because its `.venv` works only in `/opt/minicloud`. Once you are happy with the new version, remove `/opt/minicloud.before-releases`.
+
+### Without a git clone
 
 1. [Make a backup](#backing-up) with the version that is running now. Milestone 3 and earlier can't do this: run `systemctl stop minicloud`, and copy the whole of `/var/lib/minicloud` instead.
 2. Replace the files in `/opt/minicloud` with the new version. Keep `.venv`.
@@ -236,20 +280,9 @@ The script does all of the steps below. If one fails before the new version star
 5. Copy the service file again, and run `systemctl daemon-reload` and `systemctl restart minicloud`.
 6. Check that `curl http://127.0.0.1:9001/health` prints `ok`.
 
-### Seeing what an upgrade would change
-
-This prints which parts of the data a version would upgrade, or nothing if it uses the same format. It also checks the settings that you give it. Run it with the new version, from a copy of it that has its own dependencies. The server may be running, and its data isn't changed: the command upgrades copies of the databases with the metadata, which it then removes.
-
-```
-cd /
-(set -a; . <(grep ^MINICLOUD_ADMIN_ /etc/minicloud/minicloud.env); runuser -u minicloud -- THE-NEW-VERSION/.venv/bin/python -m minicloud check-upgrade --data-dir /var/lib/minicloud)
-```
-
-If it prints something, an older version can't use the data once the new one has started. It fails if the new version can't use the data at all, or if there is some that it doesn't know about.
-
 ### Going back
 
-`upgrade.sh` can also change to an older release, and keeps the data. This works only if both versions use the same format for the data, as releases do that differ only in their last number. The script checks this first, and otherwise changes nothing.
+`upgrade.sh` can also change to an older release, and keeps the data. This works only if both versions use the same format for the data, as releases do that differ only in their last number. The script checks this first, and otherwise changes nothing. The two versions before the current one are still there, so going back to one of those releases doesn't need the internet.
 
 A newer server upgrades the format when it starts, and an older one can't use the data from then on. The only way back is then a backup that the older version made, such as the one that `upgrade.sh` made before the upgrade. **Everything written since that backup is lost.**
 
@@ -281,7 +314,7 @@ runuser -u minicloud -- /opt/minicloud/.venv/bin/python -m minicloud backup --da
 - **A backup contains secret keys**, as well as all the objects, functions with their environment variables and recent logs, schedules, [parameters](parameters.md) with their values, databases, [images](images.md), [services](services.md) with their shared volumes, and events that are waiting or have failed. It doesn't contain the master passwords of databases, but does contain hashes of them. After restoring, waiting events are delivered, so functions may run again for objects that they had already dealt with. Schedules make up for the time since the backup with one run each, and any that were deleted since then are back. Only its owner can read it. Keep it that way for any copies, and encrypt those that leave the machine.
 - **Copy backups to another machine.** One on the same disk doesn't help when the disk fails. [Backing up off-site](#backing-up-off-site) does this every night.
 - **Back up `/etc/minicloud/minicloud.env` too.** It has the admin's secret, which isn't in the data.
-- Every backup is complete, so it takes as much space as the objects, images and databases do. Old ones are not removed for you.
+- Every backup is complete, so it takes as much space as the objects, images and databases do. Old ones are not removed for you, except for those that [`upgrade.sh`](#what-the-script-does) made.
 - A backup on the same disk as the data is refused if it would leave less than 1,024 MiB free, so that the server can keep working. If you change `--min-free-mib` for the server, add the same option to this command.
 - **Databases and volumes need twice the space while a backup is made,** because each is first copied beside the backup. Changes made during the copy are in it too, and take up more. A database can be used in the meantime. If one is just starting or stopping, the backup waits for up to 5 minutes, and then fails.
 - Each database is copied at a slightly different time, and before the objects. So a program that stores something in a database and a bucket at once can find an object that its database doesn't know about.

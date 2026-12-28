@@ -1,102 +1,22 @@
 """Which version deploy/upgrade.sh installs, and when it refuses.
 
-The acceptance tests run it on a real machine. Here it works on a small repository in a temporary
-directory, with stand-ins for the commands that need root.
+The acceptance tests run it on a real machine. test_switch_release.py is about what happens then.
 """
 
 import fcntl
 import re
-import shutil
-import subprocess
-from dataclasses import dataclass
 from pathlib import Path
 
 import pytest
+from upgrade_machine import Machine, make_machine
 
 ROOT = Path(__file__).parents[2]
 SCRIPT = ROOT / "deploy" / "upgrade.sh"
 
-STAND_INS = r"""
-id() { echo 0; }
-install() { mkdir -p "${@: -1}"; }
-runuser() { echo "runuser $*"; }
-systemctl() { echo "systemctl $*"; }
-sleep() { :; }
-# The real one refuses other addresses, such as http://::1:9001/health.
-curl() { [[ ${*: -1} =~ ^http://(\[[0-9a-f:]+\]|[^:/]+):[0-9]+/health$ ]] && echo ok; }
-uv() { if grep --quiet broken uv.lock; then return 1; fi; }
-"""
-
-
-@dataclass(frozen=True)
-class Machine:
-    directory: Path
-
-    def git(self, *arguments: str, repository: str = "opt") -> str:
-        git = shutil.which("git")
-        assert git
-        settings = ["-c", "user.name=Test", "-c", "user.email=test@example.com"]
-        command = [git, "-C", str(self.directory / repository), *settings, *arguments]
-        return subprocess.run(command, capture_output=True, text=True, check=True).stdout.strip()
-
-    def publish(self, tag: str | None = None, **files: str) -> None:
-        """Commit to the branch main, where the machine gets new versions from."""
-        names = {"schema": "src/minicloud/storage/schema.py", "lock": "uv.lock"}
-        for name, text in files.items():
-            path = self.directory / "origin" / names.get(name, name)
-            path.parent.mkdir(parents=True, exist_ok=True)
-            path.write_text(text)
-        self.git("add", "--all", repository="origin")
-        self.git("commit", "--quiet", "--allow-empty", "--message=change", repository="origin")
-        if tag:
-            self.git("tag", tag, repository="origin")
-
-    def upgrade(self, *arguments: str) -> subprocess.CompletedProcess[str]:
-        script = SCRIPT.read_text()
-        for path, replacement in {
-            "/opt/minicloud": "opt",
-            "/var/backups/minicloud": "backups",
-            "/etc/minicloud/minicloud.env": "settings",
-            "/etc/systemd/system/": "units/",
-            "/run/minicloud-offsite.lock": "lock",
-        }.items():
-            assert path in script
-            script = script.replace(path, f"{self.directory}/{replacement}")
-        bash = shutil.which("bash")
-        assert bash
-        return subprocess.run(
-            [bash, "-s", "--", *arguments],
-            input=STAND_INS + script,
-            capture_output=True,
-            text=True,
-        )
-
-    def installed(self) -> str:
-        return self.git("describe", "--tags", "--always")
-
-    def branch(self) -> str:
-        return self.git("branch", "--show-current")
-
 
 @pytest.fixture
 def machine(tmp_path: Path) -> Machine:
-    """It follows main, which is one commit past the newest of three releases.
-
-    Only 0.2.0 changed the format of the data.
-    """
-    machine = Machine(tmp_path)
-    for name in ("origin", "units"):
-        (tmp_path / name).mkdir()
-    (tmp_path / "settings").touch()
-    machine.git("init", "--quiet", "--initial-branch=main", repository="origin")
-    (tmp_path / "origin" / "deploy").mkdir()
-    (tmp_path / "origin" / "deploy" / "minicloud.service").touch()
-    machine.publish("v0.1.0", schema="1", lock="1")
-    machine.publish("v0.1.1", lock="2")
-    machine.publish("v0.2.0", schema="2")
-    machine.publish()
-    machine.git("clone", "--quiet", "origin", "opt", repository=".")
-    return machine
+    return make_machine(tmp_path)
 
 
 def test_no_version_means_the_newest_of_the_branch(machine: Machine) -> None:
@@ -109,39 +29,50 @@ def test_no_version_means_the_newest_of_the_branch(machine: Machine) -> None:
     assert machine.branch() == "main"
     newest = machine.git("rev-parse", "main", repository="origin")
     assert machine.git("rev-parse", "HEAD") == newest
-    assert "systemctl restart minicloud" in result.stdout
+    assert machine.running() == machine.installed()
+
+
+def test_branch_goes_on_being_followed(machine: Machine) -> None:
+    for number in ("3", "4"):
+        machine.publish(lock=number)
+
+        assert machine.upgrade().returncode == 0
+
+        assert (machine.current / "uv.lock").read_text().strip() == number
 
 
 @pytest.mark.parametrize("host", ["::1", "127.0.0.1"])
-def test_health_is_checked_at_the_address_in_the_settings(
-    tmp_path: Path, machine: Machine, host: str
-) -> None:
-    (tmp_path / "settings").write_text(f"MINICLOUD_OPTIONS=--host {host} --management-port 9100\n")
+def test_server_is_reached_at_the_address_in_the_settings(machine: Machine, host: str) -> None:
+    options = f"MINICLOUD_OPTIONS=--host {host} --port 9200 --management-port 9100"
+    machine.write_file("etc/minicloud/minicloud.env", options)
 
-    result = machine.upgrade()
+    result = machine.upgrade("0.2.0")
 
     assert result.returncode == 0, result.stderr
+    address = f"[{host}]" if ":" in host else host
+    assert f"http://{address}:9100/health" in machine.calls()
+    assert f"check_server.py check http://{address}:9200" in machine.calls()
 
 
-def test_backup_leaves_as_much_space_as_the_server_does(tmp_path: Path, machine: Machine) -> None:
-    (tmp_path / "settings").write_text("MINICLOUD_OPTIONS='--min-free-mib=5000'\n")
+def test_backup_leaves_as_much_space_as_the_server_does(machine: Machine) -> None:
+    machine.write_file("etc/minicloud/minicloud.env", "MINICLOUD_OPTIONS='--min-free-mib=7'")
 
-    result = machine.upgrade()
+    machine.upgrade("0.2.0")
 
-    assert re.search(r"minicloud backup .*--min-free-mib 5000 ", result.stdout)
+    assert re.search(r"minicloud backup .*--min-free-mib 7 ", machine.calls())
 
 
 def test_nothing_happens_during_a_backup_or_another_upgrade(
     tmp_path: Path, machine: Machine
 ) -> None:
-    with (tmp_path / "lock").open("w") as lock:
+    with (tmp_path / "run" / "minicloud-offsite.lock").open("w") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
 
         result = machine.upgrade()
 
     assert result.returncode == 1
     assert "is running" in result.stderr
-    assert result.stdout == ""
+    assert not machine.releases.exists()
 
 
 @pytest.mark.parametrize("version", ["0.2.0", "v0.2.0"])
@@ -150,7 +81,7 @@ def test_release_replaces_a_branch(machine: Machine, version: str) -> None:
 
     assert result.returncode == 0, result.stderr
     assert (machine.installed(), machine.branch()) == ("v0.2.0", "")
-    assert result.stdout.index("minicloud backup") < result.stdout.index("systemctl restart")
+    assert machine.running() == "v0.2.0"
 
 
 def test_release_is_found_after_the_clone_was_made(machine: Machine) -> None:
@@ -162,10 +93,9 @@ def test_release_is_found_after_the_clone_was_made(machine: Machine) -> None:
     assert machine.installed() == "v0.3.0"
 
 
-def test_branch_replaces_a_release(tmp_path: Path, machine: Machine) -> None:
+def test_branch_replaces_a_release(machine: Machine) -> None:
     # As someone has it who cloned a release, and so never had the branch.
-    shutil.rmtree(tmp_path / "opt")
-    machine.git("clone", "--quiet", "--branch=v0.1.0", "origin", "opt", repository=".")
+    machine.clone("--branch=v0.1.0")
 
     result = machine.upgrade("main")
 
@@ -184,30 +114,30 @@ def test_after_a_release_the_version_must_be_given(machine: Machine) -> None:
     assert result.returncode == 1
     assert "v0.1.1 is installed" in result.stderr
     assert "The newest is v0.2.0" in result.stderr
-    assert result.stdout == ""
+    assert machine.installed() == "v0.1.1"
 
 
 def test_going_back_keeps_the_data_if_the_format_is_the_same(machine: Machine) -> None:
-    machine.git("checkout", "--quiet", "v0.1.1")
+    machine.clone("--branch=v0.1.1")
 
-    result = machine.upgrade("0.1.0")
+    for version in ("0.1.0", "0.1.1", "0.1.0"):
+        result = machine.upgrade(version)
 
-    assert result.returncode == 0, result.stderr
-    assert machine.installed() == "v0.1.0"
-    assert "systemctl restart minicloud" in result.stdout
+        assert result.returncode == 0, result.stderr
+        assert machine.installed() == machine.running() == f"v{version}"
 
 
 @pytest.mark.parametrize("start", ["v0.2.0", "main"])
 def test_going_back_is_refused_if_the_format_has_changed(machine: Machine, start: str) -> None:
-    machine.git("checkout", "--quiet", start)
+    machine.clone(f"--branch={start}")
     before = machine.installed()
 
     result = machine.upgrade("0.1.1")
 
     assert result.returncode == 1
     assert "Going back" in result.stderr
-    assert result.stdout == "", "not even a backup was made"
-    assert machine.installed() == before
+    assert "minicloud backup" not in machine.calls()
+    assert machine.installed() == machine.running() == before
 
 
 def test_going_back_is_refused_if_a_component_was_added(tmp_path: Path, machine: Machine) -> None:
@@ -229,14 +159,16 @@ def test_going_back_before_restoring_does_not_start_the_older_version(machine: M
 
     assert result.returncode == 0, result.stderr
     assert machine.installed() == "v0.1.1"
-    assert "minicloud backup" in result.stdout
     assert "Now restore a backup" in result.stdout
-    assert "systemctl restart" not in result.stdout
+    assert "minicloud backup" in machine.calls()
+    assert "systemctl st" not in machine.calls()
 
 
 @pytest.mark.parametrize("start", ["main", "v0.2.0"])
-def test_failure_puts_the_old_version_back(machine: Machine, start: str) -> None:
-    machine.git("checkout", "--quiet", start)
+def test_nothing_changes_if_the_new_version_cannot_be_installed(
+    machine: Machine, start: str
+) -> None:
+    machine.clone(f"--branch={start}")
     machine.publish("v0.3.0", lock="broken")
     before, branch = machine.git("rev-parse", "HEAD"), machine.branch()
 
@@ -245,7 +177,7 @@ def test_failure_puts_the_old_version_back(machine: Machine, start: str) -> None
 
         assert result.returncode == 1
         assert "The upgrade failed" in result.stderr
-        assert "systemctl" not in result.stdout
+        assert "systemctl st" not in machine.calls()
         assert (machine.git("rev-parse", "HEAD"), machine.branch()) == (before, branch)
 
 
@@ -256,8 +188,65 @@ def test_unknown_version_changes_nothing(machine: Machine, wanted: str) -> None:
     result = machine.upgrade(wanted)
 
     assert result.returncode != 0
-    assert result.stdout == ""
+    assert "uv sync" not in machine.calls()
     assert (machine.git("rev-parse", "HEAD"), machine.branch()) == (before, "main")
+
+
+def test_version_that_is_installed_is_left_alone(machine: Machine) -> None:
+    assert machine.upgrade("0.2.0").returncode == 0
+    before = machine.calls()
+
+    result = machine.upgrade("0.2.0")
+
+    assert result.returncode == 0
+    assert "installed already" in result.stdout
+    assert machine.calls().count("systemctl stop") == before.count("systemctl stop") == 1
+
+
+def test_branch_without_the_installed_version_is_refused(machine: Machine) -> None:
+    """Going back by accident could need a backup."""
+    assert machine.upgrade("main").returncode == 0
+    before = machine.installed()
+    machine.git("reset", "--quiet", "--hard", "v0.1.1", repository="origin")
+
+    result = machine.upgrade()
+
+    assert result.returncode == 1
+    assert "doesn't have the version that is installed" in result.stderr
+    assert machine.installed() == machine.running() == before
+
+
+def test_release_must_be_published_on_github(tmp_path: Path, machine: Machine) -> None:
+    """A tag is there before the release workflow has checked anything."""
+    address = "https://github.com/someone/minicloud"
+    machine.git("remote", "set-url", "origin", f"{address}.git")
+    machine.git("config", f"url.{tmp_path}/origin.insteadOf", f"{address}.git")
+    machine.write_file("published", "v0.1.0")
+
+    result = machine.upgrade("0.2.0")
+
+    assert result.returncode == 1
+    assert "not a published release" in result.stderr
+    assert "uv sync" not in machine.calls()
+    machine.write_file("published", "v0.2.0")
+    assert machine.upgrade("0.2.0").returncode == 0
+    assert "https://api.github.com/repos/someone/minicloud/releases/tags/v0.2.0" in machine.calls()
+
+
+def test_release_that_is_still_here_can_be_installed_offline(
+    tmp_path: Path, machine: Machine
+) -> None:
+    machine.publish("v0.2.1")
+    for version in ("0.2.0", "0.2.1"):
+        assert machine.upgrade(version).returncode == 0
+    (tmp_path / "origin").rename(tmp_path / "unreachable")
+
+    assert machine.upgrade("0.2.0").returncode == 0
+    result = machine.upgrade("main")
+
+    assert result.returncode == 1
+    assert "could not be fetched" in result.stderr
+    assert machine.running() == "v0.2.0"
 
 
 def test_every_format_is_in_a_file_that_the_script_compares() -> None:

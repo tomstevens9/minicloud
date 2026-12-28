@@ -21,10 +21,11 @@ The first release. Mini cloud runs on one Linux machine, and works with unmodifi
 
 - [A systemd service](docs/operations.md), with a health check and structured logs.
 - Backups while the server runs, and restoring them. Optionally, encrypted off-site backups every night.
-- `deploy/upgrade.sh` makes a backup and installs the newest version, or a release that you choose. It refuses to go back to a version that can't read the current data.
-- `python -m minicloud check-upgrade` shows [what an upgrade would change](docs/operations.md#seeing-what-an-upgrade-would-change) in the format of the data.
+- `deploy/upgrade.sh` changes to [a release that you choose](docs/operations.md#upgrading), or to the newest version. It prepares and checks everything while the old version runs, makes a backup, and tries the new version. If that doesn't work, it puts the old one back, unless the format of the data has changed.
 - `python -m minicloud --version` shows the version, and so does the log at each start.
 
 ### If you installed it before this release
 
-Data from every earlier version is upgraded when the server starts, and older versions may then refuse it or leave parts of it out of their backups. Run `deploy/upgrade.sh` once without a version, because older copies of the script ignore the one you give. After that, `deploy/upgrade.sh 0.1.0` changes from the branch to this release.
+Data from every earlier version is upgraded when the server starts, and older versions may then refuse it or leave parts of it out of their backups. Run `deploy/upgrade.sh` once without a version, because older copies of the script ignore the one you give. After that, `deploy/upgrade.sh 0.1.0` changes from the branch to this release. It also moves the installation to [a directory for each version](docs/operations.md#the-first-upgrade).
+
+`upgrade.sh` no longer overwrites a service file that you have edited. It stops before changing anything, and says how to keep your changes.

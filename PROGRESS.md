@@ -31,6 +31,8 @@ from PostgreSQL 17, and again to a restored backup. It used about 400 MB, so giv
 Not tried: moving Tailscale's state in a real network.
 
 Make the first release, as [Releasing](docs/releasing.md) says. Its owner has to choose a licence first.
+Then change the real server to it, which also moves it to
+[a directory for each version](docs/operations.md#the-first-upgrade).
 
 The acceptance tests of milestones 10, 11, 13 and 14 were not reviewed by a human before the
 implementation, so that review is still owed. Those of milestone 12 were approved on 27 December 2026, after the implementation.
@@ -76,6 +78,10 @@ needed, and why Home Assistant, UpSnap and Omada stay outside.
 - Functions have only been tried on Ubuntu 26.04 and Debian 13. SELinux, as on Fedora, may stop
   containers from reading the code or using the API.
 - Nothing warns when an off-site backup fails.
+- An off-site backup that is due during an upgrade fails, because both need the same lock.
+- CI doesn't upgrade from the previous release, with data in it, to the new one. It can't until there is a
+  release.
+- `upgrade.sh` trusts whoever can publish a release on GitHub, because tags aren't signed.
 - RDS's errors and defaults have not been checked against real AWS. See "Decisions made" in `SPEC.md`.
 - Parameter Store's errors have not been checked against real AWS. See "Decisions made" in `SPEC.md`.
 - The console doesn't show parameters or images.

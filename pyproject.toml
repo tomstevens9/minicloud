@@ -29,6 +29,10 @@ dev = [
 docs = [
     "mkdocs>=1.6.1,<2",
 ]
+# For tests/smoke/check_server.py, which runs on the real server after an upgrade.
+smoke = [
+    "boto3",
+]
 
 [build-system]
 requires = ["hatchling"]
