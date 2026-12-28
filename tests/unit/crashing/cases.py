@@ -238,6 +238,8 @@ class _Case:
         self._candidates: list[State] = [{}]
         # What the server may have had at any time, for backups.
         self._history: list[State] = [{}]
+        self._since = 0
+        """The position in it when the last backup started."""
         self._backups: list[_Backup] = []
         self._backed_up = False
 
@@ -255,14 +257,16 @@ class _Case:
                 self._directory / "server", self._data_dir, self._ports, order, cycle.layer_delay
             )
             self.server.set_podman_mode(cycle.podman)
-            if self.server.wait_until_healthy():
+            healthy = self.server.wait_until_healthy()
+            # Some things start in the background, so it can also be stopped once it is healthy.
+            self.server.order(None)
+            if healthy and not self.server.stopped_at():
                 break
             if order is None or not (stopped := self.server.stopped_at()):
                 raise Problem("the server doesn't start")
             self._replace_last(start=self._found(self.server, order, "start"))
             self._check_exit(self.server, order.how, stopped[0])
             order = None
-        self.server.order(None)
         self._backed_up = any(backup.delivered is None for backup in self._backups)
         self._compare()
 
@@ -387,7 +391,8 @@ class _Case:
         for state in self._candidates:
             for order in itertools.permutations(answers):
                 for after, consistent in _outcomes(state, order):
-                    if after not in self._history[-50:]:
+                    # What was only there before the last backup is there again.
+                    if after not in self._history[self._since :]:
                         self._history.append(after)
                     if consistent and after not in possible:
                         possible.append(after)
@@ -455,7 +460,10 @@ class _Case:
         self._stop_backups()
         order = Order(**operation["order"]) if operation["order"] else None
         restore = Order(**operation["restore"]) if operation["restore"] else None
-        name, since = operation["name"], len(self._history) - 1
+        name, since = operation["name"], len(self._history)
+        # What was added last may only be a state on the way to these.
+        self._history += self._candidates
+        self._since = since
         file = self._directory / f"{name}.backup"
         arguments: list[str | Path] = [
             "backup",
