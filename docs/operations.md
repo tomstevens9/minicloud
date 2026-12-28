@@ -138,6 +138,7 @@ rm /var/lib/minicloud/photos.tar
 
 - It is refused if the volume exists, or if a service that should be running uses it, because that would create it.
 - Until a service first uses the volume, it takes twice the space. It is refused if that would leave less than `--min-free-mib` of the disk free, which is 1,024 here too unless you add the option.
+- If it is killed, its unfinished copy stays in `/var/lib/minicloud/services`, in a directory whose name starts with `import-`. The server removes it when it next starts.
 - [Moving a web app from Docker Compose](moving.md) says how to make such a file, and what else to move.
 
 ### Removing a volume
