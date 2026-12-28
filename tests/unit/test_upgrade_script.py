@@ -4,6 +4,7 @@ The acceptance tests run it on a real machine. Here it works on a small reposito
 directory, with stand-ins for the commands that need root.
 """
 
+import fcntl
 import re
 import shutil
 import subprocess
@@ -15,12 +16,14 @@ import pytest
 ROOT = Path(__file__).parents[2]
 SCRIPT = ROOT / "deploy" / "upgrade.sh"
 
-STAND_INS = """
+STAND_INS = r"""
 id() { echo 0; }
 install() { mkdir -p "${@: -1}"; }
 runuser() { echo "runuser $*"; }
 systemctl() { echo "systemctl $*"; }
-curl() { echo ok; }
+sleep() { :; }
+# The real one refuses other addresses, such as http://::1:9001/health.
+curl() { [[ ${*: -1} =~ ^http://(\[[0-9a-f:]+\]|[^:/]+):[0-9]+/health$ ]] && echo ok; }
 uv() { if grep --quiet broken uv.lock; then return 1; fi; }
 """
 
@@ -55,6 +58,7 @@ class Machine:
             "/var/backups/minicloud": "backups",
             "/etc/minicloud/minicloud.env": "settings",
             "/etc/systemd/system/": "units/",
+            "/run/minicloud-offsite.lock": "lock",
         }.items():
             assert path in script
             script = script.replace(path, f"{self.directory}/{replacement}")
@@ -106,6 +110,38 @@ def test_no_version_means_the_newest_of_the_branch(machine: Machine) -> None:
     newest = machine.git("rev-parse", "main", repository="origin")
     assert machine.git("rev-parse", "HEAD") == newest
     assert "systemctl restart minicloud" in result.stdout
+
+
+@pytest.mark.parametrize("host", ["::1", "127.0.0.1"])
+def test_health_is_checked_at_the_address_in_the_settings(
+    tmp_path: Path, machine: Machine, host: str
+) -> None:
+    (tmp_path / "settings").write_text(f"MINICLOUD_OPTIONS=--host {host} --management-port 9100\n")
+
+    result = machine.upgrade()
+
+    assert result.returncode == 0, result.stderr
+
+
+def test_backup_leaves_as_much_space_as_the_server_does(tmp_path: Path, machine: Machine) -> None:
+    (tmp_path / "settings").write_text("MINICLOUD_OPTIONS='--min-free-mib=5000'\n")
+
+    result = machine.upgrade()
+
+    assert re.search(r"minicloud backup .*--min-free-mib 5000 ", result.stdout)
+
+
+def test_nothing_happens_during_a_backup_or_another_upgrade(
+    tmp_path: Path, machine: Machine
+) -> None:
+    with (tmp_path / "lock").open("w") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+
+        result = machine.upgrade()
+
+    assert result.returncode == 1
+    assert "is running" in result.stderr
+    assert result.stdout == ""
 
 
 @pytest.mark.parametrize("version", ["0.2.0", "v0.2.0"])
@@ -230,6 +266,8 @@ def test_every_format_is_in_a_file_that_the_script_compares() -> None:
     opened = {
         path: re.findall(r"(?<!class )\bDatabase\((.*)", path.read_text())
         for path in package.rglob("*.py")
+        # Opens copies of all of them, with the steps that it is given.
+        if path.name != "upgrade_check.py"
     }
     components = {path.parent for path, calls in opened.items() if calls}
 
