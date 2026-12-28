@@ -62,9 +62,9 @@ jobs:
           - { name: services, tests: "tests/acceptance/test_service*.py" }
           - { name: console, tests: "tests/acceptance/test_console*.py" }
           - { name: databases, tests: "tests/acceptance/test_database*.py" }
-          - { name: terraform, tests: "tests/acceptance/test_terraform.py --deselect=tests/acceptance/test_terraform.py::test_databases --deselect=tests/acceptance/test_terraform.py::test_services" }
-          # All four at once, because the provider spends minutes waiting in each.
-          - { name: terraform waits, tests: "tests/acceptance/test_terraform.py::test_databases tests/acceptance/test_terraform.py::test_services -n 4 --dist=load" }
+          - { name: terraform, tests: "tests/acceptance/test_terraform.py --deselect=tests/acceptance/test_terraform.py::test_databases --deselect=tests/acceptance/test_terraform.py::test_services --deselect=tests/acceptance/test_terraform.py::test_moving_an_app_in" }
+          # Four at once, because the provider spends minutes waiting in each.
+          - { name: terraform waits, tests: "tests/acceptance/test_terraform.py::test_databases tests/acceptance/test_terraform.py::test_services tests/acceptance/test_terraform.py::test_moving_an_app_in -n 4 --dist=load" }
         # The oldest version we support, and the newest.
         python: ["3.12", "3.14"]
     env:

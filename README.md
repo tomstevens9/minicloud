@@ -359,7 +359,7 @@ Container images that you build can be kept in the server too, through part of A
 
 ## Services
 
-The server can keep containers running, such as a web app with its database and a secret, through part of Amazon ECS's API, or with OpenTofu and Terraform. The [guide to services](docs/services.md) shows how.
+The server can keep containers running, such as a web app with its database and a secret, through part of Amazon ECS's API, or with OpenTofu and Terraform. The [guide to services](docs/services.md) shows how, and [another](docs/moving.md) how to move an app from Docker Compose.
 
 ## Console
 

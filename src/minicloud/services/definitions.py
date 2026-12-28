@@ -29,6 +29,14 @@ def check_name(name: str, what: str) -> None:
         raise InvalidSetting(f"The {what} may have 255 letters, digits, hyphens and underscores.")
 
 
+def check_volume_name(name: str) -> None:
+    if not _VOLUME.fullmatch(name):
+        raise InvalidSetting(
+            "A volume's name may have 255 letters, digits and the symbols _ . and -, and must "
+            "start with a letter or digit."
+        )
+
+
 def check(settings: DefinitionSettings) -> None:
     """Raise InvalidDefinition unless containers can be made from this."""
     containers = settings.containers
@@ -41,11 +49,10 @@ def check(settings: DefinitionSettings) -> None:
     if len(to_json(settings).encode()) > MOST_BYTES:
         raise InvalidDefinition(f"A task definition may have {MOST_BYTES} bytes.")
     for volume in settings.volumes:
-        if not _VOLUME.fullmatch(volume.name):
-            raise InvalidDefinition(
-                "A volume's name may have 255 letters, digits and the symbols _ . and -, and must "
-                "start with a letter or digit."
-            )
+        try:
+            check_volume_name(volume.name)
+        except InvalidSetting as error:
+            raise InvalidDefinition(str(error)) from error
     for container in containers:
         _check_container(container, {volume.name for volume in settings.volumes})
         if container.secrets and settings.execution_role is None:

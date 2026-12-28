@@ -20,6 +20,7 @@ import runpy
 import shutil
 import socket
 import subprocess
+import sys
 import tempfile
 import time
 import zipfile
@@ -36,7 +37,7 @@ import psycopg
 import pytest
 from botocore.exceptions import ClientError
 from image_client import ImageClient, new_image
-from service_client import push_image, wait_until
+from service_client import push_image, wait_until, write_tar
 
 if TYPE_CHECKING:
     from conftest import Installation, Server
@@ -48,6 +49,7 @@ DATABASE_GUIDE = GUIDE.with_name("databases.md")
 PARAMETER_GUIDE = GUIDE.with_name("parameters.md")
 IMAGE_GUIDE = GUIDE.with_name("images.md")
 SERVICE_GUIDE = GUIDE.with_name("services.md")
+MOVING_GUIDE = GUIDE.with_name("moving.md")
 ARCHITECTURE = {"x86_64": "amd64", "aarch64": "arm64"}[platform.machine()]
 PROVIDER_VERSION = "6.75.0"
 
@@ -772,6 +774,100 @@ def test_services(
         # Only the shared volumes are left.
         assert len(started("photos")) == 4
     podman("rmi", "--force", "--ignore", *images)
+
+
+# Stands for both containers of the app that moves in. It adds to a file that was there before.
+MOVED = """
+import json, os, pathlib, signal, socket, sys, time, urllib.parse
+signal.signal(signal.SIGTERM, lambda *_: sys.exit())
+found = {name: os.environ.get(name) for name in ("API_KEY", "UPLOAD_DIR", "TS_STATE_DIR")}
+if "DATABASE_URL" in os.environ:
+    database = urllib.parse.urlsplit(os.environ["DATABASE_URL"])
+    socket.create_connection((database.hostname, database.port), timeout=5).close()
+else:
+    found["serve"] = json.loads(pathlib.Path(os.environ["TS_SERVE_CONFIG"]).read_text())
+directory = pathlib.Path(found["UPLOAD_DIR"] or found["TS_STATE_DIR"])
+old = directory / "old"
+found |= {"old": old.read_text(), "owner": old.stat().st_uid, "arguments": sys.argv[1:]}
+(directory / "found").write_text(json.dumps(found))
+time.sleep(100000)
+"""
+MAKE_MOVED = """
+printf %s "$1" > /app.py
+cd /usr/local/bin
+for name in alembic uvicorn containerboot; do
+    printf '#!/bin/sh\\nexec python3 /app.py "$@"\\n' > $name
+    chmod 755 $name
+done
+printf '#!/bin/sh\\n' > alembic
+"""
+
+
+@pytest.mark.timeout(900)
+@pytest.mark.usefixtures("function_runtime")
+def test_moving_an_app_in(
+    installation: Installation,
+    tool: Tool,
+    podman: Callable[..., str],
+    runtime_image: str,
+    tmp_path: Path,
+) -> None:
+    """The configuration in the guide: first without the app, then with its old files."""
+    [example] = re.findall(r"^```hcl\n(.*?)^```", MOVING_GUIDE.read_text(), re.M | re.S)
+    with socket.socket() as probe:
+        probe.bind(("127.0.0.1", 0))
+        port = probe.getsockname()[1]
+    example, count = re.subn(r"^(  port += )5432$", rf"\g<1>{port}", example, flags=re.M)
+    assert count == 1
+    (tool.directory / "main.tf").write_text(SETTINGS + example)
+    volumes = installation.data_dir / "services" / "volumes"
+
+    def found(volume: str) -> dict[str, Any]:
+        path = str(volumes / volume / "data" / "found")
+        content = podman("unshare", "sh", "-c", 'cat "$1" 2> /dev/null || true', "sh", path)
+        return dict(json.loads(content or "{}"))
+
+    name = f"app-{time.time_ns()}"
+    with installation.run(region=REGION) as server:
+        podman("run", f"--name={name}", runtime_image, "sh", "-euc", MAKE_MOVED, "sh", MOVED)
+        try:
+            podman("commit", "--quiet", name, f"localhost/{name}")
+        finally:
+            podman("rm", "--force", name)
+        image = push_image(server, podman, f"localhost/{name}", client(server, "ecr"))
+        podman("rmi", f"localhost/{name}")
+        variables = {
+            "image": image,
+            "tailscale_image": image,
+            "password": "pass-5ecret",
+            "api_key": "key-5ecret",
+        }
+        tool.run(server, "init")
+        assert tool.apply(server, variables) == "9 added, 0 changed, 0 destroyed"
+        tool.assert_nothing_to_do(server, variables)
+
+        for volume, owner in {"photos": 1000, "tailscale": 0}.items():
+            file = tmp_path / f"{volume}.tar"
+            write_tar(file, "./old", volume, owner)
+            command = [sys.executable, "-m", "minicloud", "import-volume"]
+            command += ["--data-dir", str(installation.data_dir), volume, str(file)]
+            subprocess.run(command, check=True)
+
+        variables["running"] = "true"
+        assert tool.apply(server, variables) == "0 added, 1 changed, 0 destroyed"
+        web = wait_until(lambda: found("photos"), "the web app has started", 90)
+        assert (web["old"], web["owner"], web["API_KEY"]) == ("photos", 1000, "key-5ecret")
+        assert web["arguments"][0] == "app:app"
+        sidecar = wait_until(lambda: found("tailscale"), "the sidecar has started")
+        assert (sidecar["old"], sidecar["owner"]) == ("tailscale", 0)
+        assert list(sidecar["serve"]["Web"]) == ["${TS_CERT_DOMAIN}:443"]
+        tool.assert_nothing_to_do(server, variables)
+
+        variables["running"] = "false"
+        assert tool.apply(server, variables) == "0 added, 1 changed, 0 destroyed"
+        tool.assert_nothing_to_do(server, variables)
+        tool.run(server, "destroy", "-auto-approve", *_options(variables))
+    podman("rmi", "--force", "--ignore", image)
 
 
 def test_only_one_apply_at_a_time(installation: Installation, tool: Tool) -> None:

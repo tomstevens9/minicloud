@@ -117,14 +117,11 @@ def remove_volume(directory: Path, name: str) -> None:
         raise FileNotFoundError(f"there is no volume {name}")
     store = Store(directory)
     try:
-        for service in store.all_services():
-            settings = store.get_definition(service.family, service.revision).settings
-            shared = {volume.name for volume in settings.volumes if volume.shared}
-            if service.desired_count and name in shared:
-                raise InvalidSetting(
-                    f"the service {service.name} uses the volume. Delete the service, or set its "
-                    "desired count to 0"
-                )
+        if service := store.user_of_volume(name):
+            raise InvalidSetting(
+                f"the service {service} uses the volume. Delete the service, or set its desired "
+                "count to 0"
+            )
     finally:
         store.close()
     # A task that is just stopping goes on with the files, but no new one can find them.

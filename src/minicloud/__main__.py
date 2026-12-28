@@ -5,6 +5,7 @@ python -m minicloud backup --data-dir DIR FILE
 python -m minicloud restore --data-dir DIR FILE
 python -m minicloud build-runtime
 python -m minicloud failed-events --data-dir DIR
+python -m minicloud import-volume --data-dir DIR NAME FILE
 python -m minicloud remove-volume --data-dir DIR NAME
 """
 
@@ -59,6 +60,7 @@ from minicloud.settings import (
     load_build_settings,
     load_copy_settings,
     load_failed_events_settings,
+    load_import_settings,
     load_settings,
     load_volume_settings,
 )
@@ -79,6 +81,8 @@ def main() -> None:
         _build_runtime(arguments[1:])
     elif arguments[:1] == ["failed-events"]:
         _print_failed_events(arguments[1:])
+    elif arguments[:1] == ["import-volume"]:
+        _import_volume(arguments[1:])
     elif arguments[:1] == ["remove-volume"]:
         _remove_volume(arguments[1:])
     else:
@@ -144,6 +148,18 @@ def _snapshots(settings: CopySettings) -> dict[str, Snapshot]:
         # After storage. See the documentation of events.snapshot.
         "events": of_events,
     }
+
+
+def _import_volume(arguments: Sequence[str]) -> None:
+    try:
+        name, settings = load_import_settings(arguments)
+        services.import_volume(
+            settings.data_dir / "services", name, settings.file, settings.min_free
+        )
+    except NewerDataDirectory:
+        sys.exit("minicloud: the data directory was written by a newer version of minicloud")
+    except (SettingsError, ServicesError, OSError, sqlite3.Error) as error:
+        sys.exit(f"minicloud: {error}")
 
 
 def _remove_volume(arguments: Sequence[str]) -> None:

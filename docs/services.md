@@ -17,6 +17,8 @@ uv run python -m minicloud build-runtime
 | Task | The containers while they run. They share a network of their own, and reach each other on `127.0.0.1` |
 | Cluster | A name for a group of services |
 
+To move an app that runs in Docker Compose already, see [Moving a web app](moving.md).
+
 ## A web app with a database
 
 Follow [Using OpenTofu or Terraform](terraform.md) first, for the `terraform` and `provider` blocks. This runs a web app with a [database](databases.md), a [secret](parameters.md), a volume for its photos, and [Tailscale](https://tailscale.com/) beside it, which gives it a name and a certificate in your own network:
@@ -203,7 +205,7 @@ ecs.update_service(cluster="home", service="recipe-store", forceNewDeployment=Tr
 
 ## Volumes
 
-- **A volume with `scope = "shared"` stays** when its task, its service and everything else is deleted. All services on the machine that use the same name share the files. It is in [backups](operations.md#backing-up). The operations guide says [how to remove one](operations.md#services).
+- **A volume with `scope = "shared"` stays** when its task, its service and everything else is deleted. All services on the machine that use the same name share the files. It is in [backups](operations.md#backing-up). The operations guide says [how to create one from files](operations.md#importing-a-volume), and [how to remove one](operations.md#removing-a-volume).
 - Any other volume is new for each task, and removed with it. So is whatever a container writes outside its volumes.
 - A new volume starts with what the image has in its place, with the same owner, as in Docker.
 - Volumes have no limit on their size, and can fill the disk.

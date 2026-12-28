@@ -1021,7 +1021,9 @@ def pytest_collection_modifyitems(items: list[pytest.Item]) -> None:
             item.add_marker(pytest.mark.alone)
         group = GROUPS.get(Path(item.path).stem)
         # The provider spends minutes waiting in these, while others can run.
-        if group == "terraform" and item.name.startswith(("test_databases[", "test_services[")):
+        if group == "terraform" and item.name.startswith(
+            ("test_databases[", "test_services[", "test_moving_an_app_in[")
+        ):
             group = "terraform waits"
         if group:
             item.add_marker(pytest.mark.xdist_group(group))

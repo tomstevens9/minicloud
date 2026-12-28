@@ -276,6 +276,15 @@ class Store:
                 )
             ]
 
+    def user_of_volume(self, name: str) -> str | None:
+        """The name of a service that should be running and uses this shared volume."""
+        for service in self.all_services():
+            settings = self.get_definition(service.family, service.revision).settings
+            shared = {volume.name for volume in settings.volumes if volume.shared}
+            if service.desired_count and name in shared:
+                return service.name
+        return None
+
 
 def _find_cluster(rows: sqlite3.Connection, name: str) -> Cluster:
     row = rows.execute(f"{_CLUSTERS} WHERE name = ? AND NOT deleted", (name,)).fetchone()
