@@ -171,6 +171,7 @@ After a change to the configuration or `function.zip`, `tofu apply` changes only
 | `aws_db_instance` | Only PostgreSQL. [Databases](databases.md#with-opentofu-or-terraform) has an example, and the settings that it needs |
 | `aws_ssm_parameter` | Only the types `String` and `SecureString`. [Parameters](parameters.md#with-opentofu-or-terraform) has an example, which keeps secrets out of the state |
 | `aws_ecr_repository` | Only with `name`, `force_delete`, and the defaults of `image_tag_mutability` and `image_scanning_configuration`. [Images](images.md#with-opentofu-or-terraform) has an example |
+| `aws_ecs_cluster`, `aws_ecs_task_definition`, `aws_ecs_service` | Only with the network mode `awsvpc`, the launch type `EC2`, one task at most, and the percentages 0 and 100. [Services](services.md#a-web-app-with-a-database) has an example |
 | `aws_scheduler_schedule` | Only for functions, and with `flexible_time_window` set to `OFF` |
 
 These don't work, so modules written for AWS that need them fail with `NotImplemented`:

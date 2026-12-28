@@ -9,7 +9,7 @@ from starlette.concurrency import run_in_threadpool
 from starlette.requests import ClientDisconnect, Request
 from starlette.responses import Response
 
-from minicloud.console import buckets, functions, pages, people
+from minicloud.console import buckets, functions, pages, people, services
 from minicloud.console.errors import (
     BadRequest,
     ConsoleError,
@@ -25,6 +25,7 @@ from minicloud.console.visit import Visit
 from minicloud.events import EventNotFound, Events
 from minicloud.functions import FunctionNotFound, Functions
 from minicloud.identity import AccessKey, EntityNotFound, Identity
+from minicloud.services import ClusterNotFound, ServiceNotFound, Services
 from minicloud.storage import (
     BucketNotFound,
     InsufficientStorage,
@@ -43,6 +44,8 @@ _REFUSALS: dict[type[Exception], tuple[int, str]] = {
     EntityNotFound: (404, "There is no user or role with that name."),
     FunctionNotFound: (404, "There is no function with that name."),
     EventNotFound: (404, "This event isn't there any more. It may have been retried or deleted."),
+    ClusterNotFound: (404, "There is no cluster with that name."),
+    ServiceNotFound: (404, "There is no service with that name."),
     InsufficientStorage: (507, "The disk is nearly full, so nothing was stored."),
     InvalidKey: (400, "An object can't have that name."),
     KeyTooLong: (400, "The object's name is too long."),
@@ -62,6 +65,8 @@ _ROUTES: dict[tuple[str, _Path], Callable[[Visit], Response]] = {
     ("GET", ("roles", None)): people.show_role,
     ("GET", ("functions",)): functions.show_functions,
     ("GET", ("functions", None)): functions.show_function,
+    ("GET", ("services",)): services.show_services,
+    ("GET", ("services", None)): services.show_service,
     ("GET", ("failed-events",)): functions.show_failed_events,
     ("POST", ("failed-events", None, "retry")): functions.retry,
     ("GET", ("failed-events", None, "delete")): functions.ask_to_delete,
@@ -76,12 +81,14 @@ class Console:
         storage: Storage,
         functions: Functions,
         events: Events,
+        services: Services,
         region: str,
     ) -> None:
         self._identity = identity
         self._storage = storage
         self._functions = functions
         self._events = events
+        self._services = services
         self._region = region
         self._sessions = Sessions()
 
@@ -133,6 +140,7 @@ class Console:
             self._storage,
             self._functions,
             self._events,
+            self._services,
             self._region,
             request,
             request_id,

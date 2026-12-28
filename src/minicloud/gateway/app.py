@@ -16,7 +16,7 @@ from starlette.types import Receive, Scope, Send
 from minicloud.databases import Databases, DatabasesError, DatabasesUnavailable
 from minicloud.events import ScheduleError, Schedules
 from minicloud.functions import Functions, FunctionsError, FunctionsUnavailable
-from minicloud.gateway import ecr, iam, lambda_api, rds, registry_api, scheduler_api, ssm
+from minicloud.gateway import ecr, ecs, iam, lambda_api, rds, registry_api, scheduler_api, ssm
 from minicloud.gateway.call import Call, arn
 from minicloud.gateway.errors import RequestError, S3Error
 from minicloud.gateway.json_api import json_error
@@ -28,6 +28,7 @@ from minicloud.identity import Identity, IdentityError
 from minicloud.parameters import Parameters, ParametersError
 from minicloud.registry import Registry, RegistryError
 from minicloud.request_body import TrackedReceive, finish_body
+from minicloud.services import Services, ServicesError
 from minicloud.storage import (
     BucketExists,
     BucketNotEmpty,
@@ -70,6 +71,8 @@ _STORAGE_ERRORS: dict[type[StorageError], str] = {
 _log = logging.getLogger("minicloud.requests")
 
 
+_TARGET_APIS = {"ecr": ecr, "ecs": ecs, "ssm": ssm}
+
 # Stands for Docker's protocol where the others have the name of a service. None can be called this.
 _REGISTRY = "/v2/"
 
@@ -84,6 +87,7 @@ class Gateway:
         databases: Databases,
         parameters: Parameters,
         registry: Registry,
+        services: Services,
         region: str,
     ) -> None:
         self._identity = identity
@@ -91,6 +95,7 @@ class Gateway:
         self._scheduler = scheduler_api.SchedulerApi(identity, schedules, region)
         self._parameters = parameters
         self._registry = registry
+        self._services = services
         self._databases = databases
         self._storage = storage
         self._functions = functions
@@ -161,6 +166,10 @@ class Gateway:
                 return await ecr.SERVICE.respond(
                     request, signed, self._identity, self._registry, self._region
                 )
+            if service == "ecs":
+                return await ecs.SERVICE.respond(
+                    request, signed, self._identity, self._services, self._region
+                )
             return await self._respond_as_s3(request, signed, service, request_id)
         except (FunctionsUnavailable, DatabasesUnavailable) as error:
             # The client can't do anything about this, so the reason is for the log.
@@ -175,6 +184,7 @@ class Gateway:
             DatabasesError,
             ParametersError,
             RegistryError,
+            ServicesError,
         ) as error:
             refusal = error
         except ClientDisconnect:
@@ -190,8 +200,8 @@ class Gateway:
             described = scheduler_api.describe_error(refusal)
             entry["error"] = described.code
             return json_error(described)
-        if service in ("ssm", "ecr"):
-            described = (ssm if service == "ssm" else ecr).describe_error(refusal)
+        if service in _TARGET_APIS:
+            described = _TARGET_APIS[service].describe_error(refusal)
             entry["error"] = described.code
             return error_response(described)
         if service == _REGISTRY:

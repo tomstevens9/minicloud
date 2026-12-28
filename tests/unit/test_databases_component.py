@@ -16,10 +16,10 @@ from pathlib import Path
 import pytest
 
 from minicloud.databases import Databases, snapshot
-from minicloud.databases.backups import send_copy
 from minicloud.databases.container import Container
 from minicloud.databases.keeper import Space
 from minicloud.databases.store import DATABASE, Goal, Record, Store
+from minicloud.live_copy import send_copy
 
 GIB = 1024**3
 

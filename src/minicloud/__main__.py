@@ -5,6 +5,7 @@ python -m minicloud backup --data-dir DIR FILE
 python -m minicloud restore --data-dir DIR FILE
 python -m minicloud build-runtime
 python -m minicloud failed-events --data-dir DIR
+python -m minicloud remove-volume --data-dir DIR NAME
 """
 
 import asyncio
@@ -27,7 +28,16 @@ from types import FrameType
 import uvicorn
 from starlette.types import ASGIApp
 
-from minicloud import databases, events, functions, identity, parameters, registry, storage
+from minicloud import (
+    databases,
+    events,
+    functions,
+    identity,
+    parameters,
+    registry,
+    services,
+    storage,
+)
 from minicloud.backup import BackupError, Snapshot, back_up, is_unfinished, restore
 from minicloud.console import Console
 from minicloud.database import NewerDataDirectory
@@ -35,12 +45,14 @@ from minicloud.databases import Databases, DatabasesUnavailable
 from minicloud.doc_site import DocSite
 from minicloud.events import Events
 from minicloud.functions import API_PORT, Functions, FunctionsUnavailable
-from minicloud.gateway import Gateway
+from minicloud.gateway import Gateway, registry_login
 from minicloud.identity import AccessKey, Identity
 from minicloud.logs import configure_logging
 from minicloud.management import Management
 from minicloud.parameters import Parameters
+from minicloud.podman import PodmanUnavailable
 from minicloud.registry import Registry
+from minicloud.services import Outside, Services, ServicesError, ServicesUnavailable
 from minicloud.settings import (
     CopySettings,
     SettingsError,
@@ -48,6 +60,7 @@ from minicloud.settings import (
     load_copy_settings,
     load_failed_events_settings,
     load_settings,
+    load_volume_settings,
 )
 from minicloud.storage import DataDirectoryInUse, Storage
 
@@ -66,6 +79,8 @@ def main() -> None:
         _build_runtime(arguments[1:])
     elif arguments[:1] == ["failed-events"]:
         _print_failed_events(arguments[1:])
+    elif arguments[:1] == ["remove-volume"]:
+        _remove_volume(arguments[1:])
     else:
         _start(arguments)
 
@@ -82,7 +97,7 @@ def _copy(command: str, arguments: Sequence[str]) -> None:
             restore(settings.data_dir, settings.file)
     except NewerDataDirectory:
         sys.exit(f"minicloud: {settings.data_dir} was written by a newer version of minicloud")
-    except (BackupError, OSError, sqlite3.Error) as error:
+    except (BackupError, PodmanUnavailable, OSError, sqlite3.Error) as error:
         sys.exit(f"minicloud: {error}")
 
 
@@ -104,15 +119,23 @@ def _snapshots(settings: CopySettings) -> dict[str, Snapshot]:
 
     @contextmanager
     def of_databases(directory: Path, scratch: Path) -> Iterator[Mapping[str, tuple[Path, int]]]:
-        same_disk = directory.stat().st_dev == scratch.stat().st_dev
-        min_free = settings.min_free if same_disk else 0
-        with databases.snapshot(directory, scratch, min_free) as files:
+        with databases.snapshot(directory, scratch, to_leave(directory, scratch)) as files:
             yield files
+
+    @contextmanager
+    def of_services(directory: Path, scratch: Path) -> Iterator[Mapping[str, tuple[Path, int]]]:
+        with services.snapshot(directory, scratch, to_leave(directory, scratch)) as files:
+            yield files
+
+    def to_leave(directory: Path, scratch: Path) -> int:
+        same_disk = directory.stat().st_dev == scratch.stat().st_dev
+        return settings.min_free if same_disk else 0
 
     return {
         # First, because it takes the longest. Whatever else is stored in the meantime is in the
         # backup too, but a function's changes to a database and a bucket may not both be.
         "databases": of_databases,
+        "services": of_services,
         "storage": of_storage,
         "identity": identity.snapshot,
         "functions": functions.snapshot,
@@ -123,16 +146,27 @@ def _snapshots(settings: CopySettings) -> dict[str, Snapshot]:
     }
 
 
+def _remove_volume(arguments: Sequence[str]) -> None:
+    data_dir, name = load_volume_settings(arguments)
+    try:
+        services.remove_volume(data_dir / "services", name)
+    except NewerDataDirectory:
+        sys.exit(f"minicloud: {data_dir} was written by a newer version of minicloud")
+    except (ServicesError, PodmanUnavailable, OSError, sqlite3.Error) as error:
+        sys.exit(f"minicloud: {error}")
+
+
 def _build_runtime(arguments: Sequence[str]) -> None:
     update = load_build_settings(arguments)
     try:
         for purpose, build in {
             "functions": functions.build_image,
             "databases": databases.build_image,
+            "services": services.build_image,
         }.items():
             built = asyncio.run(build(update=update))
             print(f"{'built the' if built else 'there already is an'} image for {purpose}")
-    except (FunctionsUnavailable, DatabasesUnavailable) as error:
+    except (FunctionsUnavailable, DatabasesUnavailable, ServicesUnavailable) as error:
         sys.exit(f"minicloud: {error}")
 
 
@@ -204,6 +238,21 @@ def _start(arguments: Sequence[str]) -> None:
                 max_memory=settings.max_database_memory,
                 reserved_ports={settings.port, settings.management_port, API_PORT},
             )
+            running = Services(
+                settings.data_dir / "services",
+                runtime_dir / "services",
+                settings.region,
+                users,
+                values,
+                Outside(
+                    api_port=settings.port,
+                    api_socket=runtime_dir / "api",
+                    databases=instances.sockets,
+                    registry=_registry_address(settings.host, settings.port),
+                    registry_login=lambda: registry_login(admin),
+                ),
+                settings.max_service_memory,
+            )
             code = Functions(
                 settings.data_dir / "functions",
                 users,
@@ -233,7 +282,15 @@ def _start(arguments: Sequence[str]) -> None:
         ]
         management_socket = _listen(settings.host, settings.management_port)
         gateway = Gateway(
-            users, objects, code, queue.schedules, instances, values, images, settings.region
+            users,
+            objects,
+            code,
+            queue.schedules,
+            instances,
+            values,
+            images,
+            running,
+            settings.region,
         )
         management = Management(
             [
@@ -244,13 +301,19 @@ def _start(arguments: Sequence[str]) -> None:
                 instances.check,
                 values.check,
                 images.check,
+                running.check,
             ],
-            Console(users, objects, code, queue, settings.region),
+            Console(users, objects, code, queue, running, settings.region),
             DocSite(settings.docs_dir),
         )
         asyncio.run(
             _serve(
-                code, queue, instances, (gateway, api_sockets), (management, [management_socket])
+                code,
+                queue,
+                instances,
+                running,
+                (gateway, api_sockets),
+                (management, [management_socket]),
             )
         )
     finally:
@@ -318,9 +381,10 @@ def _listen_for_functions(path: Path) -> socket.socket:
 class _ApiServer(uvicorn.Server):
     """Delivers events for as long as it can answer the functions that they start."""
 
-    def __init__(self, config: uvicorn.Config, events: Events) -> None:
+    def __init__(self, config: uvicorn.Config, events: Events, services: Services) -> None:
         super().__init__(config)
         self._events = events
+        self._services = services
 
     async def startup(self, sockets: list[socket.socket] | None = None) -> None:
         await super().startup(sockets)
@@ -329,6 +393,8 @@ class _ApiServer(uvicorn.Server):
     async def shutdown(self, sockets: list[socket.socket] | None = None) -> None:
         # First, because functions fail without the API, and that would count as an attempt.
         await self._events.stop()
+        # The same goes for what services do before they end.
+        await self._services.stop()
         await super().shutdown(sockets)
 
 
@@ -336,20 +402,24 @@ async def _serve(
     functions: Functions,
     events: Events,
     databases: Databases,
+    services: Services,
     gateway: tuple[ASGIApp, list[socket.socket]],
     management: tuple[ASGIApp, list[socket.socket]],
 ) -> None:
     await _remove_containers(functions)
     # They take a while, and nothing else has to wait for them.
     await databases.start()
+    await services.start(databases.wait_until_started)
     try:
         # Shorter in total than most supervisors wait before killing a process. When told to stop,
         # uvicorn stops the last one first, which then passes the signal on to the other.
         await asyncio.gather(
-            _ApiServer(_config(gateway[0], stop_within=5), events).serve(gateway[1]),
+            _ApiServer(_config(gateway[0], stop_within=5), events, services).serve(gateway[1]),
             uvicorn.Server(_config(management[0], stop_within=1)).serve(management[1]),
         )
     finally:
+        # Again, in case the API could not start.
+        await services.stop()
         # Afterwards, because functions that may still finish can be using them.
         await asyncio.gather(_remove_containers(functions), databases.stop())
 

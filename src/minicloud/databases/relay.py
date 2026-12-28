@@ -10,7 +10,8 @@ from collections.abc import Callable
 from contextlib import closing, suppress
 from pathlib import Path
 
-from minicloud.databases.container import SOCKET, open_directory
+from minicloud.databases.container import SOCKET
+from minicloud.live_copy import open_directory
 
 HOST = "127.0.0.1"
 _CHUNK = 64 * 1024

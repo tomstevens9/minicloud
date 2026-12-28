@@ -17,6 +17,7 @@ class Kind(StrEnum):
 class Service(StrEnum):
     """What can use a role, if the role's trust policy lets it."""
 
+    ECS_TASKS = "ecs-tasks.amazonaws.com"
     LAMBDA = "lambda.amazonaws.com"
     SCHEDULER = "scheduler.amazonaws.com"
 

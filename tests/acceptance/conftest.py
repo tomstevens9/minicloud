@@ -5,7 +5,7 @@ the implementation has to provide:
 
     python -m minicloud --data-dir DIR --port PORT --management-port PORT [--min-free-mib MIB]
         [--max-functions COUNT] [--retry-delay SECONDS] [--docs-dir DIR]
-        [--max-database-memory MIB] [--unused-layer-delay SECONDS]
+        [--max-database-memory MIB] [--unused-layer-delay SECONDS] [--max-service-memory MIB]
 
 The admin key comes from MINICLOUD_ADMIN_ACCESS_KEY_ID and MINICLOUD_ADMIN_SECRET_ACCESS_KEY.
 Environment variables keep the secret out of the process list. MINICLOUD_REGION optionally
@@ -74,6 +74,7 @@ from concurrent.futures import Future, ThreadPoolExecutor
 from contextlib import AbstractContextManager, contextmanager
 from dataclasses import dataclass, replace
 from importlib.metadata import version
+from ipaddress import IPv4Address
 from pathlib import Path
 from types import MappingProxyType
 from typing import Any
@@ -84,6 +85,7 @@ import psycopg
 import pytest
 from botocore.exceptions import ClientError
 from mypy_boto3_ecr import ECRClient
+from mypy_boto3_ecs import ECSClient
 from mypy_boto3_iam import IAMClient
 from mypy_boto3_lambda import LambdaClient
 from mypy_boto3_rds import RDSClient
@@ -297,6 +299,22 @@ class Server:
         """The same as client(), but for the image registry."""
         return boto3.client(
             "ecr",
+            endpoint_url=self.endpoint_url,
+            region_name=region,
+            aws_access_key_id=access_key_id,
+            aws_secret_access_key=secret_access_key,
+        )
+
+    def ecs(
+        self,
+        *,
+        region: str = REGION,
+        access_key_id: str = ADMIN_ACCESS_KEY_ID,
+        secret_access_key: str = ADMIN_SECRET_ACCESS_KEY,
+    ) -> ECSClient:
+        """The same as client(), but for services."""
+        return boto3.client(
+            "ecs",
             endpoint_url=self.endpoint_url,
             region_name=region,
             aws_access_key_id=access_key_id,
@@ -528,6 +546,11 @@ class User:
 
     def ecr(self) -> ECRClient:
         return self.server.ecr(
+            access_key_id=self.access_key_id, secret_access_key=self.secret_access_key
+        )
+
+    def ecs(self) -> ECSClient:
+        return self.server.ecs(
             access_key_id=self.access_key_id, secret_access_key=self.secret_access_key
         )
 
@@ -798,6 +821,8 @@ class Installation:
         docs_dir: Path | None = None,
         max_database_memory: int | None = None,
         unused_layer_delay: int | None = None,
+        max_service_memory: int | None = None,
+        everywhere: bool = False,
     ) -> AbstractContextManager[Server]:
         """Start a server on this data directory, and stop it when the block ends.
 
@@ -806,6 +831,8 @@ class Installation:
         `retry_delay` seconds after the first fails, and the third after twice as long again. The
         doc site is in `docs_dir`. Running databases may have `max_database_memory` MiB in total.
         Layers that no image uses are removed `unused_layer_delay` seconds after the last push.
+        The containers of running services may have `max_service_memory` MiB in total. With
+        `everywhere`, the server listens on every address of the machine, not only on 127.0.0.1.
         """
         settings = {} if region is None else {"MINICLOUD_REGION": region}
         options = {
@@ -815,6 +842,8 @@ class Installation:
             "--docs-dir": docs_dir,
             "--max-database-memory": max_database_memory,
             "--unused-layer-delay": unused_layer_delay,
+            "--max-service-memory": max_service_memory,
+            "--host": IPv4Address(0) if everywhere else None,
         }
         arguments = []
         for name, value in options.items():
@@ -1009,6 +1038,12 @@ def ecr(server: Server) -> ECRClient:
     return server.ecr()
 
 
+@pytest.fixture(scope="session")
+def ecs(server: Server) -> ECSClient:
+    """A boto3 client for services, signed in as the admin."""
+    return server.ecs()
+
+
 @pytest.fixture
 def repository(server: Server) -> str:
     """The name of a new, empty repository."""
@@ -1039,10 +1074,25 @@ def database(database_server: Server) -> Iterator[Database]:
 
 def _remove_data(data_dir: Path) -> None:
     """pytest keeps temporary directories from recent runs, and these can hold a gigabyte."""
-    # The files of databases belong to users that only Podman can act for.
-    if any((data_dir / "databases").glob("*/*")):
-        run_podman("unshare", "rm", "-rf", str(data_dir / "databases"))
+    # The files of databases and volumes belong to users that only Podman can act for.
+    for component in ("databases", "services"):
+        if any((data_dir / component).glob("*/*")):
+            run_podman("unshare", "rm", "-rf", str(data_dir / component))
     shutil.rmtree(data_dir)
+
+
+@pytest.fixture(scope="session")
+def podman() -> Callable[..., str]:
+    """Runs a command of Podman that must succeed, and returns what it prints."""
+    return run_podman
+
+
+@pytest.fixture(scope="session")
+def runtime_image(function_runtime: None) -> str:
+    """The name of the image that functions run in, which has Python."""
+    listing = run_podman("images", "--format={{.Repository}}:{{.Tag}}")
+    [name] = [line for line in listing.splitlines() if "minicloud-python" in line]
+    return name
 
 
 @pytest.fixture(scope="session")

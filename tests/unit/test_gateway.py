@@ -13,6 +13,7 @@ import pytest
 from botocore.auth import S3SigV4Auth
 from botocore.awsrequest import AWSRequest
 from botocore.credentials import Credentials
+from idle_services import make_services
 from starlette.types import Message
 
 from minicloud.databases import Databases
@@ -60,6 +61,7 @@ def make_gateway(identity: Identity, storage: Storage) -> Iterator[Gateway]:
         events = Events(Path(directory, "events"), identity, storage, functions, REGION)
         parameters = Parameters(Path(directory, "parameters"), REGION)
         registry = Registry(Path(directory, "registry"), REGION, "127.0.0.1:9000")
+        services = make_services(Path(directory), identity, parameters)
         try:
             yield Gateway(
                 identity,
@@ -69,6 +71,7 @@ def make_gateway(identity: Identity, storage: Storage) -> Iterator[Gateway]:
                 databases,
                 parameters,
                 registry,
+                services,
                 REGION,
             )
         finally:
@@ -77,6 +80,7 @@ def make_gateway(identity: Identity, storage: Storage) -> Iterator[Gateway]:
             databases.close()
             parameters.close()
             registry.close()
+            services.close()
 
 
 def put(storage: Storage, *keys: str) -> None:

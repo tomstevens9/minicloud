@@ -357,6 +357,10 @@ Settings and secrets for programs, such as API keys, can be kept in the server, 
 
 Container images that you build can be kept in the server too, through part of Amazon ECR's API. Docker and Podman push and pull them. The [guide to images](docs/images.md) shows how.
 
+## Services
+
+The server can keep containers running, such as a web app with its database and a secret, through part of Amazon ECS's API, or with OpenTofu and Terraform. The [guide to services](docs/services.md) shows how.
+
 ## Console
 
 The console is a few plain web pages, on a port of its own. While the server from the quickstart runs, open <http://127.0.0.1:9001/console/>, and sign in with an access key and its secret: the admin's, or those of a user. You can:
@@ -365,8 +369,9 @@ The console is a few plain web pages, on a port of its own. While the server fro
 - look at users, roles and their policies
 - look at functions, and the end of the log of each one's last 50 invocations
 - retry or delete failed events, which are those that a function failed to handle three times
+- look at services, why their last tasks stopped, and the end of each container's log
 
-Changing users, roles and functions needs the API. Uploads can have up to 5 GiB, less a little for the form around them.
+Changing users, roles, functions and services needs the API. Uploads can have up to 5 GiB, less a little for the form around them.
 
 A session lasts for 12 hours, or until the server restarts. Deleting the access key ends it too.
 
@@ -377,6 +382,7 @@ Every page needs the same permissions as the API would, and says which one is mi
 | See a function's logs and its failed events | `logs:FilterLogEvents` | The ARN above |
 | Retry a failed event | `lambda:InvokeFunction` | The function |
 | Delete a failed event | `logs:DeleteLogStream` | The ARN above, followed by `:log-stream:*` |
+| See the logs of a service | `logs:FilterLogEvents` | The same, but ending with `/ecs/FAMILY`, for the family of its task definition |
 
 `make docs` turns these documents into a web site in the directory `site`. Start the server with `--docs-dir site` to have it at <http://127.0.0.1:9001/docs/>.
 
@@ -392,6 +398,7 @@ Every page needs the same permissions as the API would, and says which one is mi
 | `--min-free-mib` | `1024` | Uploads that would leave less than this many MiB of the disk free are refused, with a 507 `InsufficientStorage` error |
 | `--max-functions` | `10` | How many functions may run at once |
 | `--max-database-memory` | `2048` | How many MiB of memory all running [databases](docs/databases.md) may have together |
+| `--max-service-memory` | `1024` | How many MiB of memory the containers of all [services](docs/services.md) may have together |
 | `--retry-delay` | `60` | Seconds to wait after a function first fails to handle an event. The second wait is twice as long |
 | `--unused-layer-delay` | `3600` | Seconds after the last push to a repository until layers that no [image](docs/images.md) uses are removed |
 | `MINICLOUD_ADMIN_ACCESS_KEY_ID` | Required | The admin's access key |
@@ -404,7 +411,7 @@ A newer server upgrades the data directory when it starts. After that, older ser
 
 ## Supported operations
 
-S3, IAM, Lambda, EventBridge Scheduler, RDS, Parameter Store and ECR are supported so far. Anything not listed here returns an error, and never silently succeeds.
+S3, IAM, Lambda, EventBridge Scheduler, RDS, Parameter Store, ECR and ECS are supported so far. Anything not listed here returns an error, and never silently succeeds.
 
 ### S3
 
@@ -486,6 +493,17 @@ The only schedule group is `default`.
 | ListTagsForResource | The list is always empty |
 
 Docker and Podman can push and pull, but not list or delete images. Mounting a layer from another repository isn't supported, so clients send it again.
+
+### ECS
+
+| Operations | Notes |
+|---|---|
+| CreateCluster, DescribeClusters, ListClusters, DeleteCluster | |
+| RegisterTaskDefinition | Only for the network mode `awsvpc`. [SPEC.md](SPEC.md#13-services) lists the settings of containers and volumes |
+| DescribeTaskDefinition, ListTaskDefinitions, DeregisterTaskDefinition | |
+| CreateService, UpdateService | With one task or none, and a `deploymentConfiguration` of 0% and 100% |
+| DescribeServices, ListServices, DeleteService | |
+| ListTasks, DescribeTasks, StopTask | Also for the last 10 tasks of each service that have stopped, until the server stops |
 
 ## Cleaning up abandoned uploads
 

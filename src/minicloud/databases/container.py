@@ -281,11 +281,6 @@ class Running:
         await self._ended
 
 
-def open_directory(path: Path) -> int:
-    """For a path like /proc/self/fd/N/name, because a socket's may have only 107 characters."""
-    return os.open(path, os.O_PATH)
-
-
 def flush_directory(path: Path) -> None:
     """Make sure that a power cut can't undo what was created or removed in it."""
     descriptor = os.open(path, os.O_RDONLY)

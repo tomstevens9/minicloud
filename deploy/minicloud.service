@@ -15,29 +15,35 @@ EnvironmentFile=/etc/minicloud/minicloud.env
 ExecStart=/opt/minicloud/.venv/bin/python -m minicloud --data-dir /var/lib/minicloud --docs-dir /opt/minicloud/site $MINICLOUD_OPTIONS
 Restart=always
 RestartSec=2
-# The server gives requests 5 seconds to finish, and databases 45 seconds to shut down after that.
-TimeoutStopSec=90
-# Tell only the server to stop. Otherwise, functions and databases would be stopped before they
-# could finish.
+# The server gives requests 5 seconds to finish, then services as long as their stopTimeout says,
+# which is 120 seconds at most, and then databases 45 seconds.
+TimeoutStopSec=180
+# Tell only the server to stop. Otherwise, containers would be stopped before they could finish.
 KillMode=mixed
 
 # The only directories that the server may write to. The second has the images and containers of
-# functions and databases, and is separate so that restoring a backup leaves it alone.
+# functions, databases and services, and is separate so that restoring a backup leaves it alone.
 StateDirectory=minicloud minicloud-containers
 StateDirectoryMode=0700
-RuntimeDirectory=minicloud
+# Podman needs the second. pasta, which connects services to the internet, may only use networks in
+# such a directory, because of Ubuntu's AppArmor profile for it. No user can have this number, so no
+# login uses the directory. An older version of this file had only the first, and Podman goes on using
+# it on a machine that was installed with that.
+RuntimeDirectory=minicloud user/65535
 RuntimeDirectoryMode=0700
 UMask=0077
 ProtectSystem=strict
-ProtectHome=yes
+# Hides the home directories, and those in /run/user but one.
+ProtectHome=tmpfs
+BindPaths=/run/user/65535
 PrivateTmp=yes
 
-# Podman, which runs functions and databases, finds its directories through these.
+# Podman, which runs functions, databases and services, finds its directories through these.
 Environment=HOME=/var/lib/minicloud-containers
-Environment=XDG_RUNTIME_DIR=/run/minicloud
+Environment=XDG_RUNTIME_DIR=/run/user/65535
 Environment=TMPDIR=/var/lib/minicloud-containers
 # Lets Podman limit the memory and processes of each container. Without both of these it ignores the
-# limits, and the server then refuses to run functions and databases.
+# limits, and the server then refuses to run them.
 Delegate=yes
 DelegateSubgroup=server
 # NoNewPrivileges and an empty CapabilityBoundingSet would be safer, but Podman can't start with

@@ -176,8 +176,9 @@ def _extract(tar: tarfile.TarFile, directory: Path) -> None:
         if member.name == _MANIFEST:
             _check_manifest(contents.read(), checksums)
             return
-        # Only names that this module writes, so nothing can be put outside the directory.
-        if not re.fullmatch(r"[a-z]+(/[a-z0-9][a-z0-9.]*)+", member.name):
+        # Only names that this module writes, which include those of volumes. None can be put
+        # outside the directory, because no part starts with a dot.
+        if not re.fullmatch(r"[a-z]+(/[A-Za-z0-9][A-Za-z0-9_.-]*)+", member.name):
             raise _damaged()
         path = directory / member.name
         path.parent.mkdir(parents=True, exist_ok=True)
