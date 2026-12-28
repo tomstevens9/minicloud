@@ -30,6 +30,8 @@ then removing the old containers. On 28 December 2026 the real image was moved h
 from PostgreSQL 17, and again to a restored backup. It used about 400 MB, so give it `memory = 700`.
 Not tried: moving Tailscale's state in a real network.
 
+Make the first release, as [Releasing](docs/releasing.md) says. Its owner has to choose a licence first.
+
 The acceptance tests of milestones 10, 11, 13 and 14 were not reviewed by a human before the
 implementation, so that review is still owed. Those of milestone 12 were approved on 27 December 2026, after the implementation.
 

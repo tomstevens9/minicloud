@@ -10,7 +10,7 @@ from mkdocs.config.defaults import MkDocsConfig
 from mkdocs.structure.files import File, Files
 
 _ROOT = Path(__file__).parent
-_PAGES = ["README.md", "SPEC.md", "PROGRESS.md", "CLAUDE.md"]
+_PAGES = ["README.md", "SPEC.md", "PROGRESS.md", "CLAUDE.md", "CHANGELOG.md"]
 
 
 def on_files(files: Files, *, config: MkDocsConfig) -> Files:

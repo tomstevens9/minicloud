@@ -1,0 +1,45 @@
+name: Release
+
+# Pushing a tag such as v0.2.0 publishes a release. See docs/releasing.md.
+on:
+  push:
+    tags: ["v*"]
+
+permissions: {}
+
+jobs:
+  release:
+    name: Release
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: read # to see whether the checks passed
+      contents: write # to create the release
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          # Also fetches main.
+          fetch-depth: 0
+      - name: The commit is on main
+        run: |
+          git merge-base --is-ancestor HEAD origin/main ||
+            { echo "::error::The tag is on a commit that is not on main"; exit 1; }
+      - name: The checks passed on main
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          passed=$(gh api --method GET "repos/$GITHUB_REPOSITORY/actions/workflows/check.yml/runs" \
+            -f head_sha="$(git rev-parse HEAD)" -f branch=main -f event=push -f status=success \
+            --jq .total_count)
+          [ "$passed" -gt 0 ] ||
+            { echo "::error::Check has not passed on main for this commit. Once it has, run this again"; exit 1; }
+      - name: The version and the changelog match the tag
+        run: python3 .github/release_notes.py "$GITHUB_REF_NAME" > "$RUNNER_TEMP/notes.md"
+      # No files, because installations use git. GitHub adds the source code itself.
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" --verify-tag \
+            --title "Mini cloud ${GITHUB_REF_NAME#v}" --notes-file "$RUNNER_TEMP/notes.md"
