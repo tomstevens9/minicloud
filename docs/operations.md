@@ -227,7 +227,7 @@ bash /opt/minicloud/deploy/upgrade.sh 0.2.0
 
 Without a version, it installs the newest version of the branch that is checked out, which can have changes that haven't been released. `upgrade.sh main` changes from a release to the branch `main`.
 
-The script does all of the steps below. If one fails before the new version starts, it puts the old one back.
+The script does all of the steps below. If one fails before the new version starts, it puts the old one back. It refuses to start while an [off-site backup](#backing-up-off-site) is running, or another upgrade.
 
 1. [Make a backup](#backing-up) with the version that is running now. Milestone 3 and earlier can't do this: run `systemctl stop minicloud`, and copy the whole of `/var/lib/minicloud` instead.
 2. Replace the files in `/opt/minicloud` with the new version. Keep `.venv`.
@@ -235,6 +235,17 @@ The script does all of the steps below. If one fails before the new version star
 4. If you [run functions](#running-functions), databases or services, run the command there that builds the images. It does nothing if they are still the right ones.
 5. Copy the service file again, and run `systemctl daemon-reload` and `systemctl restart minicloud`.
 6. Check that `curl http://127.0.0.1:9001/health` prints `ok`.
+
+### Seeing what an upgrade would change
+
+This prints which parts of the data a version would upgrade, or nothing if it uses the same format. It also checks the settings that you give it. Run it with the new version, from a copy of it that has its own dependencies. The server may be running, and its data isn't changed: the command upgrades copies of the databases with the metadata, which it then removes.
+
+```
+cd /
+(set -a; . <(grep ^MINICLOUD_ADMIN_ /etc/minicloud/minicloud.env); runuser -u minicloud -- THE-NEW-VERSION/.venv/bin/python -m minicloud check-upgrade --data-dir /var/lib/minicloud)
+```
+
+If it prints something, an older version can't use the data once the new one has started. It fails if the new version can't use the data at all, or if there is some that it doesn't know about.
 
 ### Going back
 

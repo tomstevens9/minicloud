@@ -15,10 +15,12 @@ from minicloud.databases.errors import (
 )
 from minicloud.databases.image import build_image
 from minicloud.databases.models import Changes, Instance, Page, Settings
+from minicloud.databases.schema import STEPS
 from minicloud.databases.service import Databases
 from minicloud.databases.snapshot import snapshot
 
 __all__ = [
+    "STEPS",
     "Changes",
     "Databases",
     "DatabasesError",

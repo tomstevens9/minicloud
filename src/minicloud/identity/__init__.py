@@ -19,11 +19,13 @@ from minicloud.identity.models import (
     Service,
     entity_arn,
 )
+from minicloud.identity.schema import STEPS
 from minicloud.identity.snapshot import snapshot
 from minicloud.identity.store import Identity
 
 __all__ = [
     "ACCOUNT",
+    "STEPS",
     "AccessKey",
     "AccessKeyInfo",
     "DeleteConflict",
