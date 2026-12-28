@@ -389,6 +389,19 @@ def test_new_deployment_does_not_inherit_the_delay(tmp_path: Path) -> None:
         asyncio.run(keep(store))
 
 
+def test_task_that_stopped_always_has_a_reason(tmp_path: Path) -> None:
+    async def keep(store: Store) -> None:
+        containers = UnstableContainers()
+        containers.error = TimeoutError()
+        async with kept(store, containers, tmp_path) as keeper:
+            await until(lambda: bool(keeper.stopped))
+            assert keeper.stopped[0].stopped_reason == "TimeoutError"
+
+    with closing(Store(tmp_path)) as store:
+        make_service(store)
+        asyncio.run(keep(store))
+
+
 def test_containers_stop_if_the_store_fails_while_they_run(tmp_path: Path) -> None:
     class BreakingStore(Store):
         broken = False

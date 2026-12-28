@@ -283,7 +283,7 @@ class Keeper:
                 if isinstance(error, TaskFailed):
                     code, reason = error.code, error.reason
                 elif error:
-                    reason = f"{error or type(error).__name__}"[:_MAX_REASON]
+                    reason = (str(error) or type(error).__name__)[:_MAX_REASON]
             elif error := replaced.exception():
                 # The store can't be read. Whatever looks at it next deals with that.
                 code, reason = StopCode.BY_SERVICE, f"The service can't be looked up: {error!r}"
