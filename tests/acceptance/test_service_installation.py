@@ -15,6 +15,7 @@ from typing import Any
 import pytest
 import test_database_installation as installed
 from service_client import ONE_AT_A_TIME, wait_until
+from systemd_machine import wait_for_controllers
 from test_database_installation import GIT, GUIDE, guide_commands, run
 
 pytestmark = pytest.mark.timeout(600)
@@ -136,6 +137,7 @@ def test_upgrade_and_restore(service: str) -> None:
 def test_reboot(service: str) -> None:
     before = starts(service)
     installed.podman("restart", "--time", "60", service)
+    wait_for_controllers(service)
     run(service, "systemctl is-system-running --wait || true")
     wait_for_start(service, before)
 

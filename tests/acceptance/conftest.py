@@ -980,8 +980,7 @@ def _run_server(
 # expensive to start, or because two of them at once need too much memory. The others go to
 # whichever worker is free.
 GROUPS = {
-    # A container that runs systemd. With two at once, the services in them sometimes have no
-    # memory controller.
+    # A container that runs systemd.
     "test_installation": "machines",
     "test_deployment_scripts": "machines",
     "test_function_installation": "machines",
