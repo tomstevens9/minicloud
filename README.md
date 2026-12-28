@@ -533,4 +533,4 @@ Keys are URL-encoded in the listing because some characters can't appear in an X
 
 ## Development
 
-`make check` runs the formatter, linter, type checker, other static checks and all tests. Some of them need [Podman](https://podman.io/docs/installation), `curl` and the internet. GitHub runs it on every pull request. The rules for contributing are in [CLAUDE.md](CLAUDE.md).
+`make check` runs the formatter, linter, type checker, other static checks and all tests. Some of them need [Podman](https://podman.io/docs/installation), `curl` and the internet. GitHub runs it on every pull request. `make quick` runs only the static checks and most unit tests, in about 2 minutes. The rules for contributing are in [CLAUDE.md](CLAUDE.md).
