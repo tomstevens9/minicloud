@@ -7,16 +7,18 @@ import os
 import shutil
 import socket
 import subprocess
+import sys
 import tarfile
 from collections.abc import Iterator
 from contextlib import closing
 from io import BytesIO
 from pathlib import Path
+from typing import Any, cast
 
 import pytest
 
 from minicloud.databases import Databases, snapshot
-from minicloud.databases.container import Container
+from minicloud.databases.container import Container, Running
 from minicloud.databases.keeper import Space
 from minicloud.databases.store import DATABASE, Goal, Record, Store
 from minicloud.live_copy import send_copy
@@ -93,6 +95,40 @@ def test_deletion_that_finishes_late_leaves_a_new_instance_alone(
         deleted._on_deleted()
 
         assert asyncio.run(databases.get("name")).resource_id == record.resource_id
+
+
+def test_container_is_stopped_although_everything_is_cancelled() -> None:
+    """As SIGTERM does. What watches the container can end before the keeper stops it."""
+
+    async def stop() -> None:
+        process = await asyncio.create_subprocess_exec(
+            sys.executable,
+            "-c",
+            "import time; time.sleep(50)",
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.PIPE,
+        )
+
+        class OnlyContainer:
+            async def remove(self, *, cleanly: bool) -> None:
+                assert cleanly
+                process.terminate()
+
+        running = Running(cast(Any, OnlyContainer()), process)
+        others = asyncio.all_tasks() - {asyncio.current_task()}
+        for task in others:
+            task.cancel()
+        await asyncio.gather(*others, return_exceptions=True)
+        try:
+            with pytest.raises(asyncio.CancelledError):
+                await running.stop(cleanly=True)
+            assert process.returncode is not None
+        finally:
+            if process.returncode is None:
+                process.kill()
+                await process.wait()
+
+    asyncio.run(stop())
 
 
 # Space
