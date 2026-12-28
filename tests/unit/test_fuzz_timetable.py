@@ -162,7 +162,12 @@ def runs_at(cron: Field, moment: datetime, zone: ZoneInfo) -> bool:
     return is_last and cron.matches(local.replace(tzinfo=None))
 
 
+# Until 2011, Newfoundland put its clocks back at 0:01, so the evening before happened again.
+late = Field("cron(30 23 * * ? *)", lambda local: (local.hour, local.minute) == (23, 30))
+
+
 @given(crons, places)
+@example(late, ("America/St_Johns", datetime(2010, 11, 7, 2, 30, tzinfo=UTC)))
 def test_next_run_matches_and_none_is_missed(cron: Field, place: tuple[str, datetime]) -> None:
     zone, moment = place
     timetable = parse(cron.text, zone, moment)
