@@ -1,5 +1,5 @@
 .DEFAULT_GOAL := check
-.PHONY: setup check quick static format-check lint types dead-code workflows test unit acceptance docs fix
+.PHONY: setup check quick static format-check lint types dead-code workflows test unit fuzz acceptance docs fix
 
 UV := uv run --quiet
 # How many tests run at once. 0 runs them one by one. Those with containers need the most memory.
@@ -37,6 +37,12 @@ test:
 unit: ## Everything but the acceptance tests
 	@$(UV) pytest -m alone tests/unit
 	@$(UV) pytest -n $(WORKERS) -m "not alone" tests/unit
+
+# How many examples each property-based test tries in `make fuzz`
+FUZZ_EXAMPLES ?= 2000
+
+fuzz: ## The property-based tests, with many more examples that are different each time
+	@FUZZ_EXAMPLES=$(FUZZ_EXAMPLES) $(UV) pytest -n $(WORKERS) -m hypothesis --timeout=1200 tests/unit
 
 acceptance: ## Only the tests with real clients
 	@$(UV) pytest -m alone tests/acceptance

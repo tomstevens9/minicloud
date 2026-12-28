@@ -10,6 +10,7 @@ AWS-compatible object storage, identity and functions in Python. `SPEC.md` defin
 - `make check`: formatting, lint, types, dead code, GitHub workflows and all tests
 - `make quick`: the same static checks and nearly all unit tests, in about 2 minutes. No acceptance tests
 - `make fix`: apply formatting and safe lint fixes
+- `make fuzz`: the property-based tests of parsers, with many more examples that are different each time. A few minutes
 - `make acceptance`: only the tests with real clients
 - `uv run pytest path/to/test.py -k name`: one test
 
