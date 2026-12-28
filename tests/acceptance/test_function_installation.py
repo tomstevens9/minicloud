@@ -25,6 +25,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from systemd_machine import wait_for_controllers
 
 ROOT = Path(__file__).parents[2]
 GUIDE = ROOT / "docs" / "operations.md"
@@ -168,6 +169,7 @@ def machine() -> Iterator[str]:
     options = ["--detach", "--systemd=always", "--privileged", "--volume=/var/lib"]
     podman("run", *options, "--name", name, IMAGE)
     try:
+        wait_for_controllers(name)
         run(name, "systemctl is-system-running --wait || true")
         copy_files(name)
         run(name, commands)
@@ -226,6 +228,7 @@ def test_running_function_may_finish_when_the_service_stops(machine: str) -> Non
 
 def test_functions_still_run_after_a_reboot(machine: str) -> None:
     podman("restart", "--time", "20", machine)
+    wait_for_controllers(machine)
     run(machine, "systemctl is-system-running --wait || true")
     wait_until_healthy(machine)
 

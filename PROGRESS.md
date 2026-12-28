@@ -96,7 +96,7 @@ What makes the work slow or error-prone, to be dealt with later. Add to it as yo
 been fixed. What the server itself lacks belongs in "Known gaps".
 
 - **All the tests take about 42 minutes** here with two at once, and more than an hour one after the
-  other. With three at once they took 32, but the fault of the installed service below came up. The
+  other. With three at once they took 32, but need more memory. The
   slowest are Terraform (22 minutes), and `test_schedule_runs.py`, which waits for real minutes to pass.
   `make quick` takes about 2, but has no acceptance tests. CI runs everything in about 7.
 - **This machine has too little memory to run many suites at once:** 5.9 GB and no swap. With three at
@@ -108,15 +108,10 @@ been fixed. What the server itself lacks belongs in "Known gaps".
   them finish. A bug hid in that difference during milestone 10, and nearly all tests use SIGTERM.
 - **The `review-branch` skill compares with `main`,** but the local `main` isn't updated when a pull
   request is merged. The diff then has older changes in it. `origin/main` would be right.
-- **The installed service sometimes can't run containers** in the tests that install it in a machine, such
-  as `test_function_installation.py`. crun reports `opening file memory.max for writing: No such file or
-  directory`, for as long as the service runs. So the control group of the container has no memory
-  controller. It happened while two of these machines ran at once, and on 28 December 2026 with one
-  machine and three workers. The same tests then passed alone. A failure in CI on
-  27 December looked the same, but the log wasn't kept. crun turns the controller on in the group
-  of `minicloud.service` only while there is a container. The kernel refuses that while a process is in
-  that group itself, which may be the cause, but it isn't proven: neither restarting the service nor
-  starting other containers beside it brought the fault back. See
+- **Nothing may run in a test machine until systemd has turned its controllers on.** A `podman exec`
+  before that stops systemd from doing so, and then no container in the machine can start: crun reports
+  `opening file memory.max for writing: No such file or directory`. Call `wait_for_controllers` after each
+  start or restart of a machine that runs containers. See
   [issue 21](https://github.com/tomstevens9/minicloud/issues/21).
 - **`test_databases.py::test_invalid_settings` can fail** if a database from the test before it is still
   being deleted, because it compares the lists before and after.

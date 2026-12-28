@@ -15,6 +15,7 @@ from collections.abc import Iterator
 from pathlib import Path
 
 import pytest
+from systemd_machine import wait_for_controllers
 
 ROOT = Path(__file__).parents[2]
 GUIDE = ROOT / "docs" / "operations.md"
@@ -112,6 +113,7 @@ def machine() -> Iterator[str]:
     options = ["--detach", "--systemd=always", "--privileged", "--volume=/var/lib"]
     podman("run", *options, "--name", name, IMAGE)
     try:
+        wait_for_controllers(name)
         run(name, "systemctl is-system-running --wait || true; mkdir /srv/first")
         podman("cp", "-", f"{name}:/srv/first", input=archive)
         run(
@@ -196,6 +198,7 @@ def test_database_comes_back_after_a_reboot(machine: str) -> None:
     value = query(machine, "SELECT value FROM kept")
 
     podman("restart", "--time", "60", machine)
+    wait_for_controllers(machine)
     run(machine, "systemctl is-system-running --wait || true")
 
     assert query(machine, "SELECT value FROM kept") == value
