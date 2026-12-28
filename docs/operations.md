@@ -6,7 +6,7 @@ Run all commands as root.
 
 ## Installing
 
-You need `curl`, and a copy of this repository in `/opt/minicloud`, owned by root. For example, use `git clone` or copy the files there.
+You need `curl`, and a copy of this repository in `/opt/minicloud`, owned by root. For example, use `git clone` or copy the files there. To install a [release](https://github.com/tomstevens9/minicloud/releases) instead of the newest changes, add `--branch v0.1.0` to `git clone`, with the version that you want.
 
 If the machine is a virtual one, made from Debian 13's cloud image and booting with BIOS, give it a virtual video card. Without one, that image restarts for ever as soon as it boots.
 
@@ -213,9 +213,21 @@ systemctl enable --now minicloud-firewall
 
 ## Upgrading
 
-A newer server upgrades the data when it starts, and older servers refuse it from then on. The only way back is a backup.
+The [changelog](../CHANGELOG.md) says what each release changes, and whether you have to do anything. This prints the version that is installed. The log has the one that is running, on the last line with `starting`:
 
-If `/opt/minicloud` is a git clone, `bash /opt/minicloud/deploy/upgrade.sh` does all of the steps below, for the newest version of the branch. If one fails before the new version starts, it puts the old one back.
+```
+/opt/minicloud/.venv/bin/python -m minicloud --version
+```
+
+If `/opt/minicloud` is a git clone, this changes to version 0.2.0:
+
+```
+bash /opt/minicloud/deploy/upgrade.sh 0.2.0
+```
+
+Without a version, it installs the newest version of the branch that is checked out, which can have changes that haven't been released. `upgrade.sh main` changes from a release to the branch `main`.
+
+The script does all of the steps below. If one fails before the new version starts, it puts the old one back.
 
 1. [Make a backup](#backing-up) with the version that is running now. Milestone 3 and earlier can't do this: run `systemctl stop minicloud`, and copy the whole of `/var/lib/minicloud` instead.
 2. Replace the files in `/opt/minicloud` with the new version. Keep `.venv`.
@@ -224,7 +236,21 @@ If `/opt/minicloud` is a git clone, `bash /opt/minicloud/deploy/upgrade.sh` does
 5. Copy the service file again, and run `systemctl daemon-reload` and `systemctl restart minicloud`.
 6. Check that `curl http://127.0.0.1:9001/health` prints `ok`.
 
-To go back, install the old version in the same way, and [restore](#restoring) the backup. Anything written since the backup is lost.
+### Going back
+
+`upgrade.sh` can also change to an older release, and keeps the data. This works only if both versions use the same format for the data, as releases do that differ only in their last number. The script checks this first, and otherwise changes nothing.
+
+A newer server upgrades the format when it starts, and an older one can't use the data from then on. The only way back is then a backup that the older version made, such as the one that `upgrade.sh` made before the upgrade. **Everything written since that backup is lost.**
+
+1. Install the older version, without restarting the server:
+
+    ```
+    bash /opt/minicloud/deploy/upgrade.sh 0.1.0 --before-restoring
+    ```
+
+2. Follow [Restoring](#restoring) right away, but change the second line to the backup from before the upgrade. The newest one is not the right one, because the newer version has just made it.
+
+Without a git clone, follow the steps above with the older version, but restore the backup instead of restarting the server.
 
 ## Backing up
 
@@ -371,7 +397,7 @@ journalctl -u minicloud -o cat | grep '"exception"'
 | Problem | What to do |
 |---|---|
 | `another server is already using` | Stop the other one. Only one server can use a data directory |
-| `was written by a newer version` | Install that version, or restore a backup made by this one |
+| `was written by a newer version` | Install that version, or [go back](#going-back) with a backup made by this one |
 | `restoring to … was interrupted` | Empty the directory, and restore again |
 | `/docs/` says that there is no doc site | Run the last command of the first step in [Installing](#installing) |
 | The console says that a request came from another site | Open it at the address that the server sees. A proxy in between must pass on the `Host` header unchanged |
