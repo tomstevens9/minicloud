@@ -4,7 +4,11 @@ import argparse
 import re
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
+from importlib import metadata
 from pathlib import Path
+
+VERSION = metadata.version("minicloud")
+"""The one in pyproject.toml when this was installed."""
 
 DEFAULT_REGION = "home-1"
 _MAX_RETRY_DELAY = 24 * 60 * 60
@@ -138,6 +142,7 @@ def load_settings(arguments: Sequence[str], environment: Mapping[str, str]) -> S
         "that functions failed to handle, see `failed-events --help`. To create a volume from "
         "files, or remove one, see `import-volume --help` and `remove-volume --help`.",
     )
+    parser.add_argument("--version", action="version", version=f"minicloud {VERSION}")
     parser.add_argument("--data-dir", type=Path, required=True, help="where everything is stored")
     parser.add_argument("--host", default="127.0.0.1", help="address to listen on")
     parser.add_argument("--port", type=int, default=9000, help="port to listen on")

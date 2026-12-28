@@ -10,10 +10,22 @@ import stat
 import subprocess
 import sys
 import time
+import tomllib
 from contextlib import ExitStack, closing
 from pathlib import Path
 
 import pytest
+
+PROJECT = tomllib.loads((Path(__file__).parents[2] / "pyproject.toml").read_text())["project"]
+
+
+def test_version_is_the_one_in_pyproject() -> None:
+    """If this fails after changing the version, run `make setup`."""
+    result = subprocess.run(
+        [sys.executable, "-m", "minicloud", "--version"], capture_output=True, text=True, check=True
+    )
+
+    assert result.stdout == f"minicloud {PROJECT['version']}\n"
 
 
 def test_files_are_private_and_every_log_line_is_structured(tmp_path: Path) -> None:
@@ -55,7 +67,8 @@ def test_files_are_private_and_every_log_line_is_structured(tmp_path: Path) -> N
     assert response.startswith(b"HTTP/1.1 400 ")
     assert {"data/storage/metadata.sqlite3", "data/identity/metadata.sqlite3"} <= modes.keys()
     assert {name: oct(mode) for name, mode in modes.items() if mode & 0o077} == {}
-    [line] = [json.loads(line) for line in output.splitlines()]
+    [first, line] = [json.loads(line) for line in output.splitlines()]
+    assert (first["message"], first["version"]) == ("starting", PROJECT["version"])
     assert line["message"] == "Invalid HTTP request received."
     assert line["level"] == "WARNING"
 
@@ -184,7 +197,8 @@ def test_nothing_is_left_in_the_runtime_directory_after_stopping(tmp_path: Path)
 
     assert status == 0
     assert list(runtime.iterdir()) == []
-    assert log.read_text() == ""
+    [line] = log.read_text().splitlines()
+    assert json.loads(line)["message"] == "starting"
 
 
 @pytest.mark.parametrize("variable", ["XDG_RUNTIME_DIR", "TMPDIR"])
