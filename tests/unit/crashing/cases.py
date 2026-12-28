@@ -198,6 +198,14 @@ def _suggest_cycle(
             add(suggest(choices, state, token))
     if last:
         return replace(cycle, operations=operations)
+    if choices.chance(50):
+        # In every kind of operation as often, however rare it is.
+        kinds = {each["do"]: place for place, each in enumerate(operations)}
+        place = kinds[choices.one_of(sorted(kinds.keys() - {"start_backup", "finish_backups"}))]
+        point = choices.one_of(["commit before", "commit after", "unlink before", "unlink after"])
+        how = choices.weighted({"SIGKILL": 8, "SIGTERM": 1, "SIGINT": 1})
+        kill = Kill(place, Order(choices.number(1, 2), how, point))
+        return replace(cycle, operations=operations, kill=kill)
     # Not from too late. If the server never gets to the point, it is stopped when it is idle.
     kill = Kill(
         choices.number(0, len(operations) * 2 // 3), _suggest_order(choices, 24), choices.chance(12)
