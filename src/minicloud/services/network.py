@@ -39,9 +39,8 @@ async def main() -> None:
     loop = asyncio.get_running_loop()
     await loop.connect_read_pipe(lambda: asyncio.StreamReaderProtocol(lines), sys.stdin)
     settings: dict[str, Any] = json.loads(await lines.readline())
-    with open("/sys/fs/cgroup/memory.max") as file:
-        if file.read().strip() != str(settings["memory"]):
-            sys.exit(_LIMITS_IGNORED)
+    if not _limit_applies(settings["memory"]):
+        sys.exit(_LIMITS_IGNORED)
     _block_all(settings["blocked"])
     servers = {settings["api_port"]: await _listen(settings["api_port"], settings["api_socket"])}
     await _find_databases(servers, settings["databases"])
@@ -50,6 +49,12 @@ async def main() -> None:
     while line := await lines.readline():
         _block_all(json.loads(line))
     looking.cancel()
+
+
+def _limit_applies(memory: int) -> bool:
+    """Podman ignores limits, without an error, if it isn't allowed to set them."""
+    with open("/sys/fs/cgroup/memory.max") as file:
+        return file.read().strip() == str(memory)
 
 
 def _block_all(addresses: Iterable[str]) -> None:

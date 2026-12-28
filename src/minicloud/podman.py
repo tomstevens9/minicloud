@@ -113,6 +113,11 @@ async def start(arguments: Sequence[str], *, stdin: int = DEVNULL) -> Process:
         raise PodmanUnavailable(f"Podman could not be started: {error}") from error
 
 
+def absolute(path: Path) -> str:
+    """For Podman, which runs in another directory. This doesn't look at the disk."""
+    return str(path.absolute())
+
+
 async def act_as_container(
     arguments: Sequence[str], storage: Path, write: Callable[[bytes], object] | None = None
 ) -> int:
@@ -124,7 +129,7 @@ async def act_as_container(
     to find its own containers. This has nothing to do with them, and `storage` can be any new
     directory. `unshare` can't do the same, because Ubuntu lets only certain programs.
     """
-    own = [f"--root={storage.absolute() / 'root'}", f"--runroot={storage.absolute() / 'run'}"]
+    own = [f"--root={absolute(storage / 'root')}", f"--runroot={absolute(storage / 'run')}"]
     process = await asyncio.create_subprocess_exec(
         program(),
         *(*own, "unshare", *arguments),

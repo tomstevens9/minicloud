@@ -11,13 +11,24 @@ The files belong to users of the containers, so only a container can change them
 
 import asyncio
 import hashlib
+import os
 from asyncio.subprocess import Process
 from collections import defaultdict
 from collections.abc import AsyncIterator, Iterable
 from contextlib import AsyncExitStack, asynccontextmanager
 from pathlib import Path
 
-from minicloud.podman import PodmanUnavailable, mount, podman, remove, run_container, start
+from starlette.concurrency import run_in_threadpool
+
+from minicloud.podman import (
+    PodmanUnavailable,
+    absolute,
+    mount,
+    podman,
+    remove,
+    run_container,
+    start,
+)
 from minicloud.services.image import IMAGE
 
 DATA = "data"
@@ -57,6 +68,14 @@ def copy_command(volume: Path) -> list[str] | None:
     return ["tar", "--create", "--numeric-owner", "--sparse", f"--directory={volume / DATA}", "."]
 
 
+def _is_filled(directory: Path) -> bool:
+    """Otherwise, make the directory."""
+    if (directory / DATA).exists() and not (directory / BACKUP).exists():
+        return True
+    directory.mkdir(parents=True, exist_ok=True)
+    return False
+
+
 class Volumes:
     def __init__(self, directory: Path, name: str) -> None:
         """`name` tells containers of this server from others."""
@@ -93,16 +112,14 @@ class Volumes:
     async def remove_scratch(self, task: str = "") -> None:
         """Of one task, or of all."""
         directory = self._directory / _SCRATCH / task
-        if directory.exists():
-            await podman("unshare", "rm", "-rf", str(directory.absolute()))
-        self.prepare()
+        if await run_in_threadpool(directory.exists):
+            await podman("unshare", "rm", "-rf", absolute(directory))
+        await run_in_threadpool(self.prepare)
 
     async def _make(self, directory: Path, image: str, path: str) -> Path:
         data = directory / DATA
-        backup = directory / BACKUP
-        if data.exists() and not backup.exists():
+        if await run_in_threadpool(_is_filled, directory):
             return data
-        directory.mkdir(parents=True, exist_ok=True)
         options = [
             *("--network=none", "--log-driver=none", "--pull=never", "--read-only"),
             *("--memory=512m", "--pids-limit=20", "--cap-drop=all"),
@@ -110,7 +127,7 @@ class Volumes:
             f"--mount=type=image,source={image},target=/image",
             mount(directory, "/volume", writable=True),
         ]
-        key = hashlib.sha256(bytes(directory.absolute())).hexdigest()[:16]
+        key = hashlib.sha256(os.fsencode(absolute(directory))).hexdigest()[:16]
         name = f"{self._name}-volume-{key}"
         # A server that was killed may have left one at work.
         await remove([name])

@@ -173,7 +173,7 @@ class Schedules:
                 "WHERE next_due <= ? ORDER BY next_due LIMIT ?",
                 (_to_number(now), _BATCH),
             ).fetchall()
-            for name, started_at, last_due in rows:
+            for name, started_at, previous in rows:
                 settings = _find(database, name).settings
                 try:
                     timetable = _parse(settings, _to_datetime(started_at))
@@ -187,7 +187,8 @@ class Schedules:
                     )
                     continue
                 # The times may have changed with the machine's time zones.
-                if due is not None and (last_due is None or _to_number(due) > last_due):
+                last_due = previous
+                if due is not None and (previous is None or _to_number(due) > previous):
                     self._queue_run(database, name, settings, due)
                     last_due = _to_number(due)
                 if following is None and settings.delete_when_finished:

@@ -112,9 +112,10 @@ class _Cron:
         runs = []
         for hour in self.hours:
             for minute in self.minutes:
-                local = datetime(day.year, day.month, day.day, hour, minute)
+                local = datetime(day.year, day.month, day.day, hour, minute, tzinfo=self.zone)
                 moment = _to_utc(local, self.zone)
-                if moment.astimezone(self.zone).replace(tzinfo=None) == local:
+                # In the same zone, this compares what the clock shows.
+                if moment.astimezone(self.zone) == local:
                     runs.append(moment)
         return runs
 

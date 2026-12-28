@@ -17,9 +17,11 @@ from asyncio.subprocess import Process
 from contextlib import suppress
 from pathlib import Path
 
+from starlette.concurrency import run_in_threadpool
+
 from minicloud.databases.image import IMAGE
 from minicloud.databases.settings import ADMIN, ADMIN_DATABASE, CLASSES
-from minicloud.podman import PodmanUnavailable, mount, podman, remove, start
+from minicloud.podman import PodmanUnavailable, absolute, mount, podman, remove, start
 
 LOCK = "lock"
 DATA = "data"
@@ -292,10 +294,21 @@ def flush_directory(path: Path) -> None:
 
 async def remove_files(directory: Path) -> None:
     """Remove an instance's files, which only a container's users may do."""
-    if directory.exists():
-        # First, because this tells a backup that is copying them that they are not complete.
-        for name in (BACKUP, LOCK):
-            (directory / name).unlink(missing_ok=True)
-        await podman("unshare", "rm", "-rf", str(directory.absolute()))
+    if await run_in_threadpool(_begin_removal, directory):
+        await podman("unshare", "rm", "-rf", absolute(directory))
+    await run_in_threadpool(_remove_empty, directory)
+
+
+def _begin_removal(directory: Path) -> bool:
+    """Return whether there is anything to remove."""
+    if not directory.exists():
+        return False
+    # First, because this tells a backup that is copying them that they are not complete.
+    for name in (BACKUP, LOCK):
+        (directory / name).unlink(missing_ok=True)
+    return True
+
+
+def _remove_empty(directory: Path) -> None:
     with suppress(FileNotFoundError):
         directory.rmdir()

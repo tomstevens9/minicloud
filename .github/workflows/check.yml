@@ -44,6 +44,9 @@ jobs:
       - name: Workflow security
         if: ${{ !cancelled() && steps.install.outcome == 'success' }}
         run: make workflows
+      - name: Shell scripts
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
+        run: make shell
 
   tests:
     name: Tests (${{ matrix.suite.name }}, Python ${{ matrix.python }})
