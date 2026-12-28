@@ -56,6 +56,7 @@ these are part of the contract:
 from __future__ import annotations
 
 import base64
+import fcntl
 import io
 import json
 import os
@@ -974,6 +975,58 @@ def _run_server(
             process.wait()
 
 
+# By the name of the file. `make test` runs several workers, each with a server of its own. Tests of
+# one group run one after the other in the same worker, because they share something that is
+# expensive to start, or because two of them at once need too much memory. The others go to
+# whichever worker is free.
+GROUPS = {
+    # A container that runs systemd. With two at once, the services in them sometimes have no
+    # memory controller.
+    "test_installation": "machines",
+    "test_deployment_scripts": "machines",
+    "test_function_installation": "machines",
+    "test_database_installation": "machines",
+    "test_service_installation": "machines",
+    # Chromium.
+    "test_console": "browser",
+    "test_console_buckets": "browser",
+    "test_console_functions": "browser",
+    "test_console_services": "browser",
+    "test_doc_site": "browser",
+    # Docker in a container.
+    "test_image_tools": "docker",
+    # Each has a server with databases of its own.
+    "test_databases": "databases",
+    "test_database_use": "database use",
+    "test_database_durability": "database durability",
+    "test_terraform": "terraform",
+}
+
+
+# Most of these look at how much of the disk is free, and other tests change that. One compares how
+# long containers take to start. `make test` runs them before the others, with nothing beside them.
+ALONE = {
+    "test_object_that_would_not_fit_is_refused",
+    "test_program_that_always_fails_is_started_ever_more_slowly",
+    "test_push_without_enough_space",
+    "test_simultaneous_uploads_do_not_fill_the_disk_together",
+    "test_space_runs_out_during_an_upload",
+}
+
+
+@pytest.hookimpl(tryfirst=True)
+def pytest_collection_modifyitems(items: list[pytest.Item]) -> None:
+    for item in items:
+        if item.name.split("[")[0] in ALONE:
+            item.add_marker(pytest.mark.alone)
+        group = GROUPS.get(Path(item.path).stem)
+        # The provider spends minutes waiting in these, while others can run.
+        if group == "terraform" and item.name.startswith(("test_databases[", "test_services[")):
+            group = "terraform waits"
+        if group:
+            item.add_marker(pytest.mark.xdist_group(group))
+
+
 @pytest.fixture(scope="session", autouse=True)
 def _ignore_developer_aws_config() -> Iterator[None]:
     """Stop AWS settings on the developer's machine from changing how boto3 behaves."""
@@ -1099,7 +1152,10 @@ def runtime_image(function_runtime: None) -> str:
 def function_runtime() -> None:
     """The images of functions and databases. Building them the first time needs the internet."""
     command = [sys.executable, "-m", "minicloud", "build-runtime"]
-    result = subprocess.run(command, capture_output=True, text=True)
+    # Several workers may get here at once, and only the first may build them.
+    with (Path(tempfile.gettempdir()) / f"minicloud-tests-{os.getuid()}.lock").open("w") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        result = subprocess.run(command, capture_output=True, text=True)
     assert result.returncode == 0, result.stderr
 
 

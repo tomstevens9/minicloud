@@ -21,6 +21,7 @@ dev = [
     "psycopg[binary]",
     "pytest",
     "pytest-timeout",
+    "pytest-xdist>=3.9.0",
     "ruff",
     "vulture",
     "zizmor",
@@ -68,5 +69,6 @@ ignore_names = [
 testpaths = ["tests"]
 # For helpers that several tests import.
 pythonpath = ["tests/acceptance", "tests/unit"]
-addopts = "-q --tb=short --strict-markers --import-mode=importlib"
+addopts = "-q --tb=short --strict-markers --import-mode=importlib --dist=loadgroup"
 timeout = 60
+markers = ["alone: fails if other tests run at the same time"]
