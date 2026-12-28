@@ -284,7 +284,7 @@ The second one should have `tailscaled.state`. `tailscale.tar` lets whoever has 
 **The database.** The image of PostgreSQL has `pg_restore`. Leave out `15432` if you didn't forward the port, and use `5432`:
 
 ```bash
-docker run --rm --interactive --network=host --env PGPASSWORD="$TF_VAR_password" postgres:18 \
+PGPASSWORD="$TF_VAR_password" docker run --rm --interactive --network=host --env PGPASSWORD postgres:18 \
   pg_restore --host=127.0.0.1 --port=15432 --username=recipes --dbname=recipes \
   --no-owner --no-acl --exit-on-error --single-transaction < recipes.dump
 ```
