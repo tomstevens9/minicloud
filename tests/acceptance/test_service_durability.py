@@ -174,14 +174,16 @@ def test_backup_after_a_kill_waits_for_what_is_left(
     stubborn = "import signal\nsignal.signal(signal.SIGTERM, signal.SIG_IGN)\n" + WRITER
     with installation.run() as server:
         image = push_image(server, podman, runtime_image)
-        main = container(image, stubborn, mountPoints=[MOUNT], stopTimeout=10)
+        # Less than the server gets to stop in these tests, or this container would be left.
+        main = container(image, stubborn, mountPoints=[MOUNT], stopTimeout=5)
         service = Service.create(server, podman, main, volumes=[VOLUME])
         wait_for_numbers(service, 0)
         old = service.container_id()
         server.kill()
     with installation.run():
         run("backup", installation.data_dir, tmp_path / "backup.tar")
-        assert old not in podman("ps", "--quiet", "--no-trunc")
+        assert old not in podman("ps", "--all", "--quiet", "--no-trunc")
+    assert service.containers() == [], "a stopped server left a container"
     podman("rmi", "--force", "--ignore", image)
 
 
