@@ -66,3 +66,9 @@ Write each paragraph and list item on one line, because GitHub shows line breaks
 The workflow "Release" then checks that the commit is on `main`, that "Check" passed there, and that the version and the changelog match the tag. If so, it publishes the release.
 
 If it fails because "Check" hasn't passed, run it again once it has. If the tag is wrong, delete it with `git push --delete origin v0.2.0` and `git tag --delete v0.2.0`, and start again. **Never move or reuse the tag of a release that has been published,** because installations may have it already. Release a new PATCH instead.
+
+## Changing how upgrades work
+
+`deploy/upgrade.sh` of the version that is installed only chooses the new version and gets its files. Then it runs `deploy/switch-release.sh` of the new version, so changes there apply to the release that has them. Every older version runs it with the same arguments, so don't change what those mean.
+
+When going back, both are those of the newer version. Test changes with `tests/unit/test_switch_release.py`, which ends an upgrade at every step.

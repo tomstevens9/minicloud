@@ -650,3 +650,12 @@ For parameters, images and services, before any of it was built:
 - **`remove-volume` is a command of its own,** because no API of AWS would do it. It moves the volume away first, so it can work while the server runs.
 - **`import-volume` only checks the file and copies it.** It gives the volume the name that a restored backup has, so the first task to use it unpacks it, and backups before then contain it. A container has to unpack it, because the files belong to users of the containers. What could fail then is refused at once: devices, owners above 65,535, paths that lead outside, and a file that was cut short. It is also refused while a service that should be running names the volume, because that would create it with other files.
 - **No bind mounts, added capabilities or privileged containers.** Each would let whoever may register a task definition go around the other limits.
+
+For deployment:
+
+- **Someone runs one command on the server.** GitHub gets no access to it. A self-hosted runner could be used by anyone who opens a pull request, because the repository is public. A timer on the server could be added later, but would stop everything and change the format of the data while nobody is there.
+- **Each version has a directory of its own, and `/opt/minicloud` is a link.** So a new version is complete before the old one stops, and going back needs no installation and no internet. Replacing the files in place left a time in which systemd could start a version that was only partly installed.
+- **Going back is automatic only if the format of the data is unchanged.** `check-upgrade` compares every component's version, and the list of components. Milestones 10 to 13 added components without raising any version, so an older server would open the data and leave them out of its backups.
+- **The new version's own script does most of the work,** so a new step applies to the release that brings it.
+- **The smoke test is tried before the upgrade too.** What didn't work then can't fail the upgrade, so a broken server can still be repaired by a newer version.
+- **No staging copy.** It would need as much space again, and would deliver real events, run real schedules and start real services.
