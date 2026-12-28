@@ -117,6 +117,8 @@ pg_dump --format=custom --no-owner --no-acl --file=recipes.dump THE-OLD-DATABASE
 pg_restore --no-owner --no-acl --dbname=postgresql://recipes:PASSWORD@127.0.0.1:5432/recipes recipes.dump
 ```
 
+[Moving a web app from Docker Compose](moving.md) shows this without installing PostgreSQL, and with the server in a virtual machine.
+
 ## Limitations
 
 - **Connections aren't encrypted,** and are possible only from the machine itself and from functions. To use a database from another machine, forward its port with `ssh -N -L 5432:127.0.0.1:5432 YOU@THE-MACHINE`.

@@ -7,12 +7,15 @@ is pushed to the server's own registry first, as one that was built on the machi
 from __future__ import annotations
 
 import base64
+import io
 import json
+import tarfile
 import time
 import uuid
 from collections.abc import Callable, Mapping, Sequence
 from contextlib import suppress
 from dataclasses import dataclass
+from pathlib import Path
 from typing import TYPE_CHECKING, Any
 from urllib.parse import urlsplit
 
@@ -50,6 +53,14 @@ def push_image(
     image = f"{urlsplit(data['proxyEndpoint']).netloc}/{repository}:latest"
     podman("push", "--quiet", "--tls-verify=false", f"--creds={credentials}", source, image)
     return image
+
+
+def write_tar(path: Path, name: str, content: str, owner: int) -> None:
+    """A tar file with one file, which belongs to a user that this machine need not have."""
+    member = tarfile.TarInfo(name)
+    member.uid, member.size = owner, len(content.encode())
+    with tarfile.open(path, "w") as tar:
+        tar.addfile(member, io.BytesIO(content.encode()))
 
 
 def allow_secret(server: Server, name: str) -> str:

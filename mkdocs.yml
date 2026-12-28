@@ -15,6 +15,7 @@ nav:
   - Parameters: docs/parameters.md
   - Images: docs/images.md
   - Services: docs/services.md
+  - Moving an app in: docs/moving.md
   - OpenTofu and Terraform: docs/terraform.md
   - Project:
       - Specification: SPEC.md

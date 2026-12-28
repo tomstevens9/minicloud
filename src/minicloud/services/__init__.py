@@ -16,6 +16,7 @@ from minicloud.services.errors import (
     TaskNotFound,
 )
 from minicloud.services.image import build_image
+from minicloud.services.importing import import_volume
 from minicloud.services.models import (
     Cluster,
     ContainerSettings,
@@ -56,6 +57,7 @@ __all__ = [
     "TaskStatus",
     "Volume",
     "build_image",
+    "import_volume",
     "remove_volume",
     "snapshot",
 ]

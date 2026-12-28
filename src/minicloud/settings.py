@@ -45,7 +45,7 @@ class CopySettings:
     data_dir: Path
     file: Path
     min_free: int
-    """How many bytes a backup must leave free on the disk that has the data."""
+    """How many bytes must stay free on the disk that has the data."""
 
 
 def load_copy_settings(command: str, arguments: Sequence[str]) -> CopySettings:
@@ -98,6 +98,25 @@ def load_failed_events_settings(arguments: Sequence[str]) -> Path:
     return data_dir
 
 
+def load_import_settings(arguments: Sequence[str]) -> tuple[str, CopySettings]:
+    """The name of the volume to create, and what to create it from."""
+    parser = argparse.ArgumentParser(
+        prog="minicloud import-volume",
+        description="Create a shared volume with the files in a tar file, and their owners. It "
+        "must not exist yet. The server may be running. Run this as the server's user.",
+    )
+    parser.add_argument("--data-dir", type=Path, required=True, help="the server's data directory")
+    parser.add_argument("name", help="what task definitions call the volume")
+    parser.add_argument("file", type=Path, help="tar file, not compressed")
+    _add_min_free(
+        parser,
+        "refuse files that would leave less than this many MiB of the disk free. Use the same "
+        "number as the server",
+    )
+    options = parser.parse_args(arguments)
+    return options.name, CopySettings(options.data_dir, options.file, _min_free(options))
+
+
 def load_volume_settings(arguments: Sequence[str]) -> tuple[Path, str]:
     """The data directory, and the name of the volume to remove."""
     parser = argparse.ArgumentParser(
@@ -116,8 +135,8 @@ def load_settings(arguments: Sequence[str], environment: Mapping[str, str]) -> S
         prog="minicloud",
         description="Start the server. To copy its data, see `backup --help` and `restore --help`. "
         "To prepare it for containers, see `build-runtime --help`. To see the events "
-        "that functions failed to handle, see `failed-events --help`. To remove a volume, see "
-        "`remove-volume --help`.",
+        "that functions failed to handle, see `failed-events --help`. To create a volume from "
+        "files, or remove one, see `import-volume --help` and `remove-volume --help`.",
     )
     parser.add_argument("--data-dir", type=Path, required=True, help="where everything is stored")
     parser.add_argument("--host", default="127.0.0.1", help="address to listen on")

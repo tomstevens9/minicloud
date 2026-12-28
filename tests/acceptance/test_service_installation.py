@@ -140,6 +140,22 @@ def test_reboot(service: str) -> None:
     wait_for_start(service, before)
 
 
+def test_import_volume(service: str) -> None:
+    """The commands of the guide, for which the file has the owner of a user in Docker."""
+    section = GUIDE.read_text().split("\n### Importing a volume\n")[1].split("\n### ")[0]
+    [commands] = re.findall(r"^```\n(.*?)^```", section, re.M | re.S)
+    commands = commands.replace("photos", "imported")
+    run(service, "mkdir /srv/old && echo soup > /srv/old/title && chown -R 1000:1000 /srv/old")
+    run(service, "tar --create --numeric-owner --directory=/srv/old --file=/root/imported.tar .")
+    run(service, f"set -e\n{commands}")
+    volume = "/var/lib/minicloud/services/volumes/imported"
+    assert run(service, f"stat --format=%U {volume} {volume}/*").split() == ["minicloud"] * 2
+    assert run(service, "ls /var/lib/minicloud/*.tar 2> /dev/null || true") == ""
+    run(service, "touch /root/imported.tar")
+    assert "exists" in run(service, f"set +e\nexec 2>&1\n{commands}")
+    run(service, f"rm -r {volume}")
+
+
 def test_remove_volume(service: str) -> None:
     [command] = re.findall(r"^runuser .* remove-volume .*$", GUIDE.read_text(), re.M)
     refused = run(service, f"cd /\n{command} 2>&1 || true")

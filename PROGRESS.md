@@ -20,12 +20,17 @@ history. Keep this file short: replace what is out of date, don't add a diary.
 | 11. Parameters | Done, reviewed and merged into `main` |
 | 12. Image registry | Done, reviewed and merged into `main` |
 | 13. Services | Done, reviewed and merged into `main` |
-| 14. Moving recipe-store in | Specified in `SPEC.md`, not started |
+| 14. Moving recipe-store in | `import-volume` and [the guide](docs/moving.md) are done. The move itself is not |
 
 ## Next step
 
-Start milestone 14, once the work that speeds up the tests is merged. The user asked for that order.
-The acceptance tests of milestones 10, 11 and 13 were not reviewed by a human before the
+Move recipe-store on the real machine, as [the guide](docs/moving.md) says. That needs its owner:
+more memory for the virtual machine, a week of use, an off-site backup restored on another machine, and
+then removing the old containers. On 28 December 2026 the real image was moved here with made-up data,
+from PostgreSQL 17, and again to a restored backup. It used about 400 MB, so give it `memory = 700`.
+Not tried: moving Tailscale's state in a real network.
+
+The acceptance tests of milestones 10, 11, 13 and 14 were not reviewed by a human before the
 implementation, so that review is still owed. Those of milestone 12 were approved on 27 December 2026, after the implementation.
 
 Milestones 11 to 14 let recipe-store run in Mini cloud. "Gap analysis" in `SPEC.md` says why each is

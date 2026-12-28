@@ -125,6 +125,21 @@ runuser -u minicloud -- env HOME=/var/lib/minicloud-containers XDG_RUNTIME_DIR=/
 
 If each version has a tag of its own, list the images with `podman images` instead of the last two words, and remove one with `podman rmi NAME:TAG`.
 
+### Importing a volume
+
+This creates the shared volume `photos` with the files in `photos.tar`, such as those of a volume of Docker. Each file keeps its owner. It works whether or not the server is running:
+
+```
+cd /
+install -o minicloud -g minicloud -m 600 /root/photos.tar /var/lib/minicloud/photos.tar
+runuser -u minicloud -- /opt/minicloud/.venv/bin/python -m minicloud import-volume --data-dir /var/lib/minicloud photos /var/lib/minicloud/photos.tar
+rm /var/lib/minicloud/photos.tar
+```
+
+- It is refused if the volume exists, or if a service that should be running uses it, because that would create it.
+- Until a service first uses the volume, it takes twice the space. It is refused if that would leave less than `--min-free-mib` of the disk free, which is 1,024 here too unless you add the option.
+- [Moving a web app from Docker Compose](moving.md) says how to make such a file, and what else to move.
+
 ### Removing a volume
 
 Shared volumes stay when their service is deleted. They are in `/var/lib/minicloud/services/volumes`, and their files belong to users that exist only in containers. This lists them:
