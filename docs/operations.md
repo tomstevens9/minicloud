@@ -70,7 +70,7 @@ bash /opt/minicloud/deploy/add-user-ids.sh
 Build the images that functions and databases run in, and the one that services need besides their own. This downloads Python, `boto3` and PostgreSQL, and takes a few minutes:
 
 ```bash
-runuser -u minicloud -- env HOME=/var/lib/minicloud-containers XDG_RUNTIME_DIR=/run/minicloud TMPDIR=/var/lib/minicloud-containers /opt/minicloud/.venv/bin/python -m minicloud build-runtime
+runuser -u minicloud -- env HOME=/var/lib/minicloud-containers XDG_RUNTIME_DIR=/run/user/65535 TMPDIR=/var/lib/minicloud-containers /opt/minicloud/.venv/bin/python -m minicloud build-runtime
 ```
 
 The service must be running, because it owns those directories. It doesn't need a restart. The [README](../README.md#functions) shows how to deploy a function.
@@ -120,7 +120,7 @@ The images that this replaces stay on the disk, without a tag. Remove them with:
 
 ```
 cd /
-runuser -u minicloud -- env HOME=/var/lib/minicloud-containers XDG_RUNTIME_DIR=/run/minicloud TMPDIR=/var/lib/minicloud-containers podman image prune --force
+runuser -u minicloud -- env HOME=/var/lib/minicloud-containers XDG_RUNTIME_DIR=/run/user/65535 TMPDIR=/var/lib/minicloud-containers podman image prune --force
 ```
 
 If each version has a tag of its own, list the images with `podman images` instead of the last two words, and remove one with `podman rmi NAME:TAG`.

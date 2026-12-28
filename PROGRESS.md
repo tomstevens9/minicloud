@@ -19,14 +19,14 @@ history. Keep this file short: replace what is out of date, don't add a diary.
 | 10. Databases | Done, reviewed and merged into `main` |
 | 11. Parameters | Done, reviewed and merged into `main` |
 | 12. Image registry | Done, reviewed and merged into `main` |
-| 13. Services | Built on the branch `milestone-13-services`, waiting for review |
+| 13. Services | Done, reviewed and merged into `main` |
 | 14. Moving recipe-store in | Specified in `SPEC.md`, not started |
 
 ## Next step
 
-Review and merge milestone 13, then start milestone 14. The acceptance tests of milestones 10, 11 and
-13 were not reviewed by a human before the implementation, so that review is still owed. Those of
-milestone 12 were approved on 27 December 2026, after the implementation.
+Start milestone 14, once the work that speeds up the tests is merged. The user asked for that order.
+The acceptance tests of milestones 10, 11 and 13 were not reviewed by a human before the
+implementation, so that review is still owed. Those of milestone 12 were approved on 27 December 2026, after the implementation.
 
 Milestones 11 to 14 let recipe-store run in Mini cloud. "Gap analysis" in `SPEC.md` says why each is
 needed, and why Home Assistant, UpSnap and Omada stay outside.

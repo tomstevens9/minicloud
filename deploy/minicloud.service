@@ -25,16 +25,22 @@ KillMode=mixed
 # functions, databases and services, and is separate so that restoring a backup leaves it alone.
 StateDirectory=minicloud minicloud-containers
 StateDirectoryMode=0700
-RuntimeDirectory=minicloud
+# Podman needs the second. pasta, which connects services to the internet, may only use networks in
+# such a directory, because of Ubuntu's AppArmor profile for it. No user can have this number, so no
+# login uses the directory. An older version of this file had only the first, and Podman goes on using
+# it on a machine that was installed with that.
+RuntimeDirectory=minicloud user/65535
 RuntimeDirectoryMode=0700
 UMask=0077
 ProtectSystem=strict
-ProtectHome=yes
+# Hides the home directories, and those in /run/user but one.
+ProtectHome=tmpfs
+BindPaths=/run/user/65535
 PrivateTmp=yes
 
 # Podman, which runs functions, databases and services, finds its directories through these.
 Environment=HOME=/var/lib/minicloud-containers
-Environment=XDG_RUNTIME_DIR=/run/minicloud
+Environment=XDG_RUNTIME_DIR=/run/user/65535
 Environment=TMPDIR=/var/lib/minicloud-containers
 # Lets Podman limit the memory and processes of each container. Without both of these it ignores the
 # limits, and the server then refuses to run them.

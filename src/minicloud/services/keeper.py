@@ -398,7 +398,8 @@ class Keeper:
                         f"could not look for a newer image {container.image}, and uses the one "
                         "that is already on the machine."
                     )
-            found[container.name] = image
+            # Podman may know the same image by several digests, and give another one later.
+            found[container.name] = LocalImage(*before) if before else image
         images_used = {name: (image.id, image.digest) for name, image in found.items()}
         if images_used != kept:
             await run_in_threadpool(store.keep_images, service, images_used)
