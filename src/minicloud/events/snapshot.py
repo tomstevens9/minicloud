@@ -6,6 +6,7 @@ from pathlib import Path
 
 from minicloud.database import Database, copy_database
 from minicloud.events import schema
+from minicloud.verification import Findings, checked_database
 
 DATABASE = "metadata.sqlite3"
 
@@ -30,3 +31,9 @@ def snapshot(
     with closing(Database(copy, schema.STEPS)) as database, database.transaction() as rows:
         rows.execute("DELETE FROM events WHERE number > ?", (newest_event,))
     yield {DATABASE: (copy, copy.stat().st_size)}
+
+
+def verify(directory: Path, findings: Findings) -> None:
+    """Check what a backup of this component was restored to."""
+    with checked_database(directory / DATABASE, schema.STEPS, findings):
+        pass

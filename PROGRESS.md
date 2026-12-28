@@ -31,7 +31,8 @@ from PostgreSQL 17, and again to a restored backup. It used about 400 MB, so giv
 Not tried: moving Tailscale's state in a real network.
 
 The acceptance tests of milestones 10, 11, 13 and 14 were not reviewed by a human before the
-implementation, so that review is still owed. Those of milestone 12 were approved on 27 December 2026, after the implementation.
+implementation, so that review is still owed. So is that of `test_restore_drill.py` and
+`test_database_restore_drill.py`. Those of milestone 12 were approved on 27 December 2026, after the implementation.
 
 Milestones 11 to 14 let recipe-store run in Mini cloud. "Gap analysis" in `SPEC.md` says why each is
 needed, and why Home Assistant, UpSnap and Omada stay outside.
@@ -73,7 +74,9 @@ needed, and why Home Assistant, UpSnap and Omada stay outside.
   reports an error.
 - Functions have only been tried on Ubuntu 26.04 and Debian 13. SELinux, as on Fedora, may stop
   containers from reading the code or using the API.
-- Nothing warns when an off-site backup fails.
+- Nothing warns when an off-site backup or a restore drill fails. Only systemd and the log say so.
+- The restore drill doesn't start PostgreSQL or a server on what it restores, and doesn't look inside the
+  files of volumes. [The guide](docs/operations.md#testing-off-site-backups) says what it does check.
 - RDS's errors and defaults have not been checked against real AWS. See "Decisions made" in `SPEC.md`.
 - Parameter Store's errors have not been checked against real AWS. See "Decisions made" in `SPEC.md`.
 - The console doesn't show parameters or images.

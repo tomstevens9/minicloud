@@ -1,0 +1,13 @@
+# Optional. See docs/operations.md for how to install this.
+
+[Unit]
+Description=Try to restore the newest off-site backup of Mini cloud every week
+
+[Timer]
+# Some hours after the nightly backup.
+OnCalendar=Sun *-*-* 10:00:00 UTC
+# After being off at that time, do it at the next start.
+Persistent=true
+
+[Install]
+WantedBy=timers.target

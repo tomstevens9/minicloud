@@ -31,7 +31,7 @@ from minicloud.services.models import (
     Volume,
 )
 from minicloud.services.service import Services
-from minicloud.services.snapshot import remove_volume, snapshot
+from minicloud.services.snapshot import remove_volume, snapshot, verify
 
 __all__ = [
     "Cluster",
@@ -60,4 +60,5 @@ __all__ = [
     "import_volume",
     "remove_volume",
     "snapshot",
+    "verify",
 ]

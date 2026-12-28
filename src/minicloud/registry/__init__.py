@@ -26,7 +26,7 @@ from minicloud.registry.models import (
     Page,
     Repository,
 )
-from minicloud.registry.snapshot import snapshot
+from minicloud.registry.snapshot import snapshot, verify
 from minicloud.registry.store import Registry
 
 __all__ = [
@@ -54,4 +54,5 @@ __all__ = [
     "UploadNotFound",
     "WrongPosition",
     "snapshot",
+    "verify",
 ]

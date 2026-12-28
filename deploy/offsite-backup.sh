@@ -4,7 +4,11 @@
 set -euo pipefail
 
 exec 9> /run/minicloud-offsite.lock
-flock --nonblock 9 || { echo "a backup is already running" >&2; exit 1; }
+if ! flock --nonblock 9; then
+  echo "waiting for another backup or a restore drill to finish" >&2
+  # Longer than minicloud-restore-drill.service lets a drill take, so that it never costs a backup.
+  flock --timeout 21600 9 || { echo "it is still running after 6 hours" >&2; exit 1; }
+fi
 
 set -a
 # shellcheck source=/dev/null

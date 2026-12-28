@@ -69,6 +69,19 @@ def load_copy_settings(command: str, arguments: Sequence[str]) -> CopySettings:
     return CopySettings(options.data_dir, options.file, min_free)
 
 
+def load_verify_settings(arguments: Sequence[str]) -> Path:
+    """The restored data directory to check."""
+    parser = argparse.ArgumentParser(
+        prog="minicloud verify",
+        description="Check a backup that was just restored: that every object, function and image "
+        "matches its checksum, that the server's own databases are intact, and that the archives "
+        "of PostgreSQL databases and volumes can be read. No server may have used the directory.",
+    )
+    parser.add_argument("--data-dir", type=Path, required=True, help="what `restore` has filled")
+    data_dir: Path = parser.parse_args(arguments).data_dir
+    return data_dir
+
+
 def load_build_settings(arguments: Sequence[str]) -> bool:
     """Whether the build-runtime command should replace an image that exists already."""
     parser = argparse.ArgumentParser(
@@ -134,6 +147,7 @@ def load_settings(arguments: Sequence[str], environment: Mapping[str, str]) -> S
     parser = argparse.ArgumentParser(
         prog="minicloud",
         description="Start the server. To copy its data, see `backup --help` and `restore --help`. "
+        "To check a restored copy, see `verify --help`. "
         "To prepare it for containers, see `build-runtime --help`. To see the events "
         "that functions failed to handle, see `failed-events --help`. To create a volume from "
         "files, or remove one, see `import-volume --help` and `remove-volume --help`.",

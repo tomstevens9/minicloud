@@ -8,13 +8,17 @@ from contextlib import contextmanager
 from pathlib import Path
 
 from minicloud.database import copy_database
+from minicloud.databases import schema
 from minicloud.databases.container import BACKUP, DATA, LOCK
 from minicloud.databases.store import DATABASE, Goal, Record, Store, keep_only
 from minicloud.live_copy import Output, ask_for_copy
+from minicloud.verification import Findings, check_archive, checked_database
 
 # How long to wait for an instance that is starting or stopping.
 _PATIENCE = 300
 _CHUNK = 1024 * 1024
+# PostgreSQL doesn't start without them.
+_NEEDED_FILES = ("PG_VERSION", "global/pg_control")
 
 
 @contextmanager
@@ -101,3 +105,18 @@ def _copy_files(source: Path, output: Output) -> None:
 
     with tarfile.open(fileobj=output, mode="w|", bufsize=_CHUNK) as tar:
         tar.add(source / DATA, arcname=".", filter=choose)
+
+
+def verify(directory: Path, findings: Findings) -> None:
+    """Check what a backup of this component was restored to.
+
+    This only checks that each instance has an archive with the most important files. Whether
+    PostgreSQL can use them shows only when it starts.
+    """
+    with checked_database(directory / DATABASE, schema.STEPS, findings) as rows:
+        instances = rows.execute("SELECT name, directory FROM instances").fetchall()
+    for name, instance in instances:
+        findings.checked["archives of databases"] += 1
+        check_archive(
+            directory / instance / BACKUP, f"the database {name}", findings, _NEEDED_FILES
+        )

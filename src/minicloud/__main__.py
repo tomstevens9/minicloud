@@ -3,6 +3,7 @@
 python -m minicloud --data-dir DIR --port PORT
 python -m minicloud backup --data-dir DIR FILE
 python -m minicloud restore --data-dir DIR FILE
+python -m minicloud verify --data-dir DIR
 python -m minicloud build-runtime
 python -m minicloud failed-events --data-dir DIR
 python -m minicloud import-volume --data-dir DIR NAME FILE
@@ -62,13 +63,16 @@ from minicloud.settings import (
     load_failed_events_settings,
     load_import_settings,
     load_settings,
+    load_verify_settings,
     load_volume_settings,
 )
 from minicloud.storage import DataDirectoryInUse, Storage
+from minicloud.verification import Check, verify
 
 _log = logging.getLogger("minicloud.server")
 
 _MAX_CLEANING_SECONDS = 15
+_MAX_PROBLEMS = 20
 
 
 def main() -> None:
@@ -77,6 +81,8 @@ def main() -> None:
     arguments = sys.argv[1:]
     if arguments[:1] in (["backup"], ["restore"]):
         _copy(arguments[0], arguments[1:])
+    elif arguments[:1] == ["verify"]:
+        _verify(arguments[1:])
     elif arguments[:1] == ["build-runtime"]:
         _build_runtime(arguments[1:])
     elif arguments[:1] == ["failed-events"]:
@@ -148,6 +154,38 @@ def _snapshots(settings: CopySettings) -> dict[str, Snapshot]:
         # After storage. See the documentation of events.snapshot.
         "events": of_events,
     }
+
+
+def _verify(arguments: Sequence[str]) -> None:
+    data_dir = load_verify_settings(arguments)
+    # A server creates this, and a backup doesn't have it.
+    if (data_dir / "storage" / "lock").exists():
+        sys.exit(
+            f"minicloud: a server has used {data_dir}. Only a backup that was just restored can "
+            "be checked"
+        )
+    if is_unfinished(data_dir):
+        sys.exit(f"minicloud: restoring to {data_dir} was interrupted")
+    checks: dict[str, Check] = {
+        "storage": storage.verify,
+        "identity": identity.verify,
+        "functions": functions.verify,
+        "parameters": parameters.verify,
+        "registry": registry.verify,
+        "events": events.verify,
+        "databases": databases.verify,
+        "services": services.verify,
+    }
+    try:
+        findings = verify(data_dir, checks)
+    except NewerDataDirectory:
+        sys.exit(f"minicloud: {data_dir} was written by a newer version of minicloud")
+    checked = ", ".join(f"{count} {kind}" for kind, count in sorted(findings.checked.items()))
+    print(f"checked {checked or 'nothing'}", flush=True)
+    for problem in findings.problems[:_MAX_PROBLEMS]:
+        print(f"minicloud: {problem}", file=sys.stderr)
+    if findings.problems:
+        sys.exit(f"minicloud: the backup is damaged. Problems found: {len(findings.problems)}")
 
 
 def _import_volume(arguments: Sequence[str]) -> None:

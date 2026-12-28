@@ -16,7 +16,7 @@ from minicloud.databases.errors import (
 from minicloud.databases.image import build_image
 from minicloud.databases.models import Changes, Instance, Page, Settings
 from minicloud.databases.service import Databases
-from minicloud.databases.snapshot import snapshot
+from minicloud.databases.snapshot import snapshot, verify
 
 __all__ = [
     "Changes",
@@ -34,4 +34,5 @@ __all__ = [
     "WrongState",
     "build_image",
     "snapshot",
+    "verify",
 ]
