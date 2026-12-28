@@ -123,8 +123,9 @@ def test_release_that_does_not_work_is_replaced_by_the_old_one(
     machine: str, number: str, change: str, reason: str
 ) -> None:
     run(machine, f"{UPGRADE} 90.0.1")
-    s3(machine, "replaced", "--request PUT")
-    s3(machine, "replaced/key", "--request PUT", "--data-binary original")
+    bucket = f"before-{number}"
+    s3(machine, bucket, "--request PUT")
+    s3(machine, f"{bucket}/key", "--request PUT", "--data-binary original")
     release_after(machine, "90.0.1", number, change)
 
     output = failed_upgrade(machine, number)
@@ -133,7 +134,7 @@ def test_release_that_does_not_work_is_replaced_by_the_old_one(
     wait_until_healthy(machine)
     assert installed(machine) == "minicloud 90.0.1"
     assert running(machine) == "90.0.1"
-    assert s3(machine, "replaced/key") == "original"
+    assert s3(machine, f"{bucket}/key") == "original"
     entry = last_deployment(machine)
     assert (entry["outcome"], entry["to"]) == ("went back", f"v{number}")
     assert reason in entry["reason"]

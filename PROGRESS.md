@@ -106,7 +106,7 @@ been fixed. What the server itself lacks belongs in "Known gaps".
 - **All the tests take about 42 minutes** here with two at once, and more than an hour one after the
   other. With three at once they took 32, but need more memory. The
   slowest are Terraform (22 minutes), and `test_schedule_runs.py`, which waits for real minutes to pass.
-  `make quick` takes about 2, but has no acceptance tests. CI runs everything in about 7.
+  `make quick` takes about 3, but has no acceptance tests. CI runs everything in about 7.
 - **This machine has too little memory to run many suites at once:** 5.9 GB and no swap. With three at
   once, the kernel killed one of them and the user session's `dbus`. Two at once are fine, but not beside
   an image build or the tests of another session: on 27 December 2026 that ended the user's systemd
