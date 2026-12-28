@@ -1,9 +1,11 @@
 .DEFAULT_GOAL := check
-.PHONY: setup check quick static format-check lint types dead-code workflows shell test unit acceptance docs fix
+.PHONY: setup check quick static format-check lint types dead-code workflows shell test unit acceptance coverage docs fix
 
 UV := uv run --quiet
 # How many tests run at once. 0 runs them one by one. Those with containers need the most memory.
 WORKERS ?= 2
+# What `make coverage` runs.
+TESTS ?= tests/unit
 
 setup: ## Install dependencies and create or update uv.lock
 	uv sync
@@ -44,6 +46,14 @@ unit: ## Everything but the acceptance tests
 acceptance: ## Only the tests with real clients
 	@$(UV) pytest -m alone tests/acceptance
 	@$(UV) pytest -n $(WORKERS) -m "not alone" tests/acceptance
+
+coverage: ## Which lines of src the unit tests run, or others: make coverage TESTS=tests/acceptance/test_users.py
+	@rm -rf .coverage
+	@# pytest ends with 5 if there are no such tests.
+	@$(UV) coverage run -m pytest -m alone $(TESTS) || [ $$? = 5 ]
+	@$(UV) coverage run -m pytest -n $(WORKERS) -m "not alone" $(TESTS) || [ $$? = 5 ]
+	@$(UV) coverage combine --quiet
+	@$(UV) coverage report
 
 docs: ## Build the doc site in the directory site
 	@uv run --quiet --locked --isolated --only-group docs mkdocs build --strict

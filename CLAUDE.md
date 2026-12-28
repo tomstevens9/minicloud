@@ -7,10 +7,11 @@ AWS-compatible object storage, identity and functions in Python. `SPEC.md` defin
 ## Commands
 
 - `make setup`: install dependencies
-- `make check`: formatting, lint, types, dead code, GitHub workflows and all tests
+- `make check`: formatting, lint, types, dead code, GitHub workflows, shell scripts and all tests
 - `make quick`: the same static checks and nearly all unit tests, in about 2 minutes. No acceptance tests
 - `make fix`: apply formatting and safe lint fixes
 - `make acceptance`: only the tests with real clients
+- `make coverage`: which lines of `src` the unit tests run, also in servers that they start. For others, `make coverage TESTS=path/to/tests`. There is no minimum
 - `uv run pytest path/to/test.py -k name`: one test
 
 While working, run `make quick` and the acceptance tests of what you changed, not all of `make check`: it takes about 45 minutes.
