@@ -1,7 +1,11 @@
 """Parts of the services component that need no containers."""
 
 import asyncio
+import shutil
+import signal
+import subprocess
 import sys
+import tarfile
 from collections.abc import Callable, Iterator
 from contextlib import closing, contextmanager
 from dataclasses import replace
@@ -14,6 +18,7 @@ from idle_services import make_services
 from minicloud.backup import back_up, restore
 from minicloud.identity import AccessKey, Identity
 from minicloud.parameters import Parameters
+from minicloud.podman import PodmanUnavailable
 from minicloud.services import (
     ContainerSettings,
     DefinitionSettings,
@@ -21,9 +26,11 @@ from minicloud.services import (
     InvalidSetting,
     Mount,
     Outside,
+    Service,
     Services,
     Status,
     Volume,
+    import_volume,
     remove_volume,
 )
 from minicloud.services.addresses import _parse_ipv4, _parse_ipv6, own_addresses
@@ -218,6 +225,65 @@ def test_starting_is_tried_again(
     asyncio.run(start())
 
 
+def interrupt_import(directory: Path, source: Path) -> None:
+    """End the command in the middle of copying the file."""
+    program = """
+import os, pathlib, shutil, signal, sys
+from minicloud.services import import_volume
+
+def copy(source, target, size):
+    target.write(source.read(size))
+    target.flush()
+    os.kill(os.getpid(), signal.SIGTERM)
+
+shutil.copyfileobj = copy
+import_volume(pathlib.Path(sys.argv[1]), "photos", pathlib.Path(sys.argv[2]), 0)
+"""
+    ended = subprocess.run([sys.executable, "-c", program, directory, source])
+    assert ended.returncode == -signal.SIGTERM
+
+
+def test_copy_of_an_interrupted_import_is_removed(services: Services, tmp_path: Path) -> None:
+    source, directory = tmp_path / "photos.tar", tmp_path / "services"
+    with tarfile.open(source, "w"):
+        pass
+    interrupt_import(directory, source)
+    assert list(directory.glob("import-*"))
+
+    async def start() -> None:
+        await services.start(no_databases)
+        try:
+            await until(lambda: not list(directory.glob("import-*")))
+        finally:
+            await services.stop()
+
+    asyncio.run(start())
+
+
+def test_import_goes_on_while_the_server_starts(
+    services: Services, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    source, directory = tmp_path / "photos.tar", tmp_path / "services"
+    with tarfile.open(source, "w"):
+        pass
+    copy = shutil.copyfileobj
+
+    async def start() -> None:
+        await services.start(no_databases)
+        try:
+            await until((directory / "backup-socket").exists)
+        finally:
+            await services.stop()
+
+    def copy_slowly(*arguments: Any) -> None:
+        asyncio.run(start())
+        copy(*arguments)
+
+    monkeypatch.setattr(shutil, "copyfileobj", copy_slowly)
+    import_volume(directory, "photos", source, 0)
+    assert (directory / "volumes" / "photos" / "backup.tar").read_bytes() == source.read_bytes()
+
+
 def test_no_backup_before_the_server_has_cleaned_up(services: Services, tmp_path: Path) -> None:
     """Containers of a server that was killed may still be writing."""
     assert not FilesLock(tmp_path / "services").take()
@@ -262,36 +328,71 @@ def test_keeper_ends_when_its_cluster_has_gone_too(tmp_path: Path) -> None:
         asyncio.run(keep(store))
 
 
+class OpenNetwork:
+    async def watch(self) -> None:
+        await asyncio.sleep(100)
+
+    def close(self) -> None:
+        pass
+
+
+class RunningContainers:
+    """They run until they are told to stop."""
+
+    def __init__(self) -> None:
+        self.stopped = asyncio.Event()
+        self.can_be_created = True
+        self.can_be_removed = True
+        self.removals = 0
+
+    async def remove_all(self) -> None:
+        self.removals += 1
+        if not self.can_be_removed:
+            raise PodmanUnavailable("it doesn't work")
+
+    async def start_network(self) -> OpenNetwork:
+        self.stopped.clear()
+        return OpenNetwork()
+
+    async def create(self, *_: object) -> None:
+        if not self.can_be_created:
+            raise PodmanUnavailable("it doesn't work")
+
+    async def start(self, *_: object) -> "asyncio.Task[bool]":
+        return asyncio.create_task(self.stopped.wait())
+
+    async def look_at(self, _: str) -> Ended:
+        return Ended(started=True, exit_code=0, out_of_memory=False)
+
+    async def stop(self, _: object) -> None:
+        self.stopped.set()
+
+
+class LocalImages:
+    async def find(self, *_: object) -> LocalImage:
+        return LocalImage("id", "digest")
+
+    pull = find
+
+
+def share(store: Store, directory: Path) -> Shared:
+    return Shared(
+        store,
+        cast(Any, LocalImages()),
+        Volumes(directory, "test"),
+        lambda _: {},
+        lambda *_: True,
+    )
+
+
+async def until_running(keeper: Keeper) -> str:
+    """Return the ID of the task."""
+    await until(lambda: keeper.current is not None and keeper.current.started_at is not None)
+    assert keeper.current
+    return keeper.current.id
+
+
 def test_containers_stop_if_the_store_fails_while_they_run(tmp_path: Path) -> None:
-    class Network:
-        async def watch(self) -> None:
-            await asyncio.sleep(100)
-
-        def close(self) -> None:
-            pass
-
-    class RunningContainers:
-        def __init__(self) -> None:
-            self.stopped = asyncio.Event()
-
-        async def remove_all(self) -> None:
-            pass
-
-        async def start_network(self) -> Network:
-            return Network()
-
-        async def create(self, *_: object) -> None:
-            pass
-
-        async def start(self, *_: object) -> "asyncio.Task[bool]":
-            return asyncio.create_task(self.stopped.wait())
-
-        async def look_at(self, _: str) -> Ended:
-            return Ended(started=True, exit_code=0, out_of_memory=False)
-
-        async def stop(self, _: object) -> None:
-            self.stopped.set()
-
     class BreakingStore(Store):
         broken = False
 
@@ -300,23 +401,11 @@ def test_containers_stop_if_the_store_fails_while_they_run(tmp_path: Path) -> No
                 raise OSError("the disk doesn't work")
             return super().get_service(cluster, name)
 
-    class LocalImages:
-        async def find(self, *_: object) -> LocalImage:
-            return LocalImage("id", "digest")
-
-        pull = find
-
     async def keep(store: BreakingStore) -> None:
         containers = RunningContainers()
-        shared = Shared(
-            store,
-            cast(Any, LocalImages()),
-            Volumes(tmp_path, "test"),
-            lambda _: {},
-            lambda *_: True,
-        )
-        keeper = Keeper(store.get_service("home", "web"), cast(Any, containers), shared, print)
-        await until(lambda: keeper.current is not None and keeper.current.started_at is not None)
+        service = store.get_service("home", "web")
+        keeper = Keeper(service, cast(Any, containers), share(store, tmp_path), print)
+        await until_running(keeper)
         store.broken = True
         keeper.wake()
         async with asyncio.timeout(5):
@@ -325,6 +414,90 @@ def test_containers_stop_if_the_store_fails_while_they_run(tmp_path: Path) -> No
         await keeper.wait_closed()
 
     with closing(BreakingStore(tmp_path)) as store:
+        make_service(store)
+        asyncio.run(keep(store))
+
+
+def test_keeper_waits_if_podman_fails_after_a_task_was_stopped(tmp_path: Path) -> None:
+    async def keep(store: Store) -> None:
+        containers = RunningContainers()
+        service = store.get_service("home", "web")
+        keeper = Keeper(service, cast(Any, containers), share(store, tmp_path), print)
+        first = await until_running(keeper)
+        containers.can_be_removed = False
+        before = containers.removals
+        keeper.stop_task(first, "Someone asked for it")
+        await until(lambda: containers.removals > before)
+        await asyncio.sleep(0.3)
+        # The next attempt is after a second.
+        assert containers.removals == before + 1
+        assert keeper.stopped[0].stopped_reason == "Someone asked for it"
+
+        containers.can_be_removed = True
+        assert await until_running(keeper) != first
+        keeper.close()
+        await keeper.wait_closed()
+
+    with closing(Store(tmp_path)) as store:
+        make_service(store)
+        asyncio.run(keep(store))
+
+
+class ImpatientKeeper(Keeper):
+    """Only notes how long it should wait, and for which deployment."""
+
+    def __init__(self, *arguments: Any) -> None:
+        self.delays: list[tuple[str, float]] = []
+        super().__init__(*arguments)
+
+    async def _pause(self, seconds: float, service: Service | None) -> None:
+        assert service
+        self.delays.append((service.deployment, seconds))
+
+
+def test_new_deployment_does_not_wait_for_failures_of_the_old_one(tmp_path: Path) -> None:
+    async def keep(store: Store) -> None:
+        containers = RunningContainers()
+        containers.can_be_created = False
+        service = store.get_service("home", "web")
+        keeper = ImpatientKeeper(service, containers, share(store, tmp_path), print)
+        await until(lambda: len(keeper.delays) >= 4)
+        assert [seconds for _, seconds in keeper.delays[:4]] == [1, 2, 4, 8]
+
+        new = store.update_service("home", "web", deploy=True).deployment
+        await until(lambda: any(deployment == new for deployment, _ in keeper.delays))
+        assert next(seconds for deployment, seconds in keeper.delays if deployment == new) == 1
+        keeper.close()
+        await keeper.wait_closed()
+
+    with closing(Store(tmp_path)) as store:
+        make_service(store)
+        asyncio.run(keep(store))
+
+
+def test_task_that_worked_until_someone_stopped_it_ends_the_delay(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(sys.modules[Keeper.__module__], "_WORKING_AFTER", 0)
+
+    async def keep(store: Store) -> None:
+        containers = RunningContainers()
+        containers.can_be_created = False
+        service = store.get_service("home", "web")
+        keeper = ImpatientKeeper(service, containers, share(store, tmp_path), print)
+        await until(lambda: len(keeper.delays) >= 4)
+        containers.can_be_created = True
+        task = await until_running(keeper)
+        keeper.delays.clear()
+
+        containers.can_be_created = False
+        keeper.stop_task(task, "Someone asked for it")
+        await until(lambda: bool(keeper.delays))
+        assert keeper.delays[0][1] == 1
+        keeper.close()
+        await keeper.wait_closed()
+
+    with closing(Store(tmp_path)) as store:
         make_service(store)
         asyncio.run(keep(store))
 

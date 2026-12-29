@@ -2,7 +2,7 @@
 
 AWS-compatible object storage, functions and PostgreSQL databases, with users and permissions, that run on one Linux machine. You use it with AWS's own tools, such as `boto3`, pointed at your own server, or with [OpenTofu and Terraform](docs/terraform.md). New objects and schedules can trigger functions, and a small [web console](#console) shows what is there. See [SPEC.md](SPEC.md) for the scope and [PROGRESS.md](PROGRESS.md) for what works today.
 
-It is still being built, and must not be exposed to the internet. To run it as a service, back it up and upgrade it, follow the [operations guide](docs/operations.md).
+It is still being built, and must not be exposed to the internet. To run it as a service, back it up and upgrade it, follow the [operations guide](docs/operations.md). The [changelog](CHANGELOG.md) says what each release changes.
 
 ## Quickstart
 
@@ -405,7 +405,7 @@ Every page needs the same permissions as the API would, and says which one is mi
 | `MINICLOUD_ADMIN_SECRET_ACCESS_KEY` | Required | The admin's secret |
 | `MINICLOUD_REGION` | `home-1` | The region that clients must use. [OpenTofu and Terraform](docs/terraform.md#choosing-a-region) need the name of a real one |
 
-The names starting with `MINICLOUD_` are environment variables, which keeps the secret out of the list of processes.
+The names starting with `MINICLOUD_` are environment variables, which keeps the secret out of the list of processes. `python -m minicloud --version` prints the version.
 
 A newer server upgrades the data directory when it starts. After that, older servers can't use it, so [make a backup](docs/operations.md#backing-up) first.
 

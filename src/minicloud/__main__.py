@@ -1,8 +1,10 @@
 """Starts the server, or copies its data.
 
 python -m minicloud --data-dir DIR --port PORT
+python -m minicloud --version
 python -m minicloud backup --data-dir DIR FILE
 python -m minicloud restore --data-dir DIR FILE
+python -m minicloud check-upgrade --data-dir DIR
 python -m minicloud build-runtime
 python -m minicloud failed-events --data-dir DIR
 python -m minicloud import-volume --data-dir DIR NAME FILE
@@ -22,6 +24,7 @@ import sys
 import tempfile
 from collections.abc import Iterator, Mapping, Sequence
 from contextlib import contextmanager, suppress
+from datetime import UTC, datetime
 from ipaddress import ip_address
 from pathlib import Path
 from types import FrameType
@@ -55,6 +58,7 @@ from minicloud.podman import PodmanUnavailable
 from minicloud.registry import Registry
 from minicloud.services import Outside, Services, ServicesError, ServicesUnavailable
 from minicloud.settings import (
+    VERSION,
     CopySettings,
     SettingsError,
     load_build_settings,
@@ -65,6 +69,7 @@ from minicloud.settings import (
     load_volume_settings,
 )
 from minicloud.storage import DataDirectoryInUse, Storage
+from minicloud.upgrade_check import CheckError, find_changes
 
 _log = logging.getLogger("minicloud.server")
 
@@ -77,6 +82,8 @@ def main() -> None:
     arguments = sys.argv[1:]
     if arguments[:1] in (["backup"], ["restore"]):
         _copy(arguments[0], arguments[1:])
+    elif arguments[:1] == ["check-upgrade"]:
+        _check_upgrade(arguments[1:])
     elif arguments[:1] == ["build-runtime"]:
         _build_runtime(arguments[1:])
     elif arguments[:1] == ["failed-events"]:
@@ -148,6 +155,28 @@ def _snapshots(settings: CopySettings) -> dict[str, Snapshot]:
         # After storage. See the documentation of events.snapshot.
         "events": of_events,
     }
+
+
+def _check_upgrade(arguments: Sequence[str]) -> None:
+    """Print what this version would change in the data. Takes the server's own options."""
+    components = {
+        "databases": databases.STEPS,
+        "services": services.STEPS,
+        "storage": storage.STEPS,
+        "identity": identity.STEPS,
+        "functions": functions.STEPS,
+        "parameters": parameters.STEPS,
+        "registry": registry.STEPS,
+        "events": events.STEPS,
+    }
+    try:
+        settings = load_settings(arguments, os.environ)
+        for change in find_changes(settings.data_dir, components, settings.min_free):
+            print(change)
+    except NewerDataDirectory:
+        sys.exit("minicloud: the data directory was written by a newer version of minicloud")
+    except (SettingsError, CheckError, OSError, sqlite3.Error) as error:
+        sys.exit(f"minicloud: {error}")
 
 
 def _import_volume(arguments: Sequence[str]) -> None:
@@ -297,6 +326,8 @@ def _start(arguments: Sequence[str]) -> None:
             _listen_for_functions(runtime_dir / "api"),
         ]
         management_socket = _listen(settings.host, settings.management_port)
+        now = datetime.now(UTC).isoformat(timespec="milliseconds")
+        _log.info(json.dumps({"time": now, "message": "starting", "version": VERSION}))
         gateway = Gateway(
             users,
             objects,

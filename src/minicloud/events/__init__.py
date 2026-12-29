@@ -15,11 +15,13 @@ from minicloud.events.schedules import (
     ScheduleSettings,
     check_schedule_name,
 )
+from minicloud.events.schema import STEPS
 from minicloud.events.service import Events
 from minicloud.events.snapshot import snapshot
 
 __all__ = [
     "GROUP",
+    "STEPS",
     "EventNotFound",
     "Events",
     "FailedEvent",

@@ -30,6 +30,8 @@ then removing the old containers. On 28 December 2026 the real image was moved h
 from PostgreSQL 17, and again to a restored backup. It used about 400 MB, so give it `memory = 700`.
 Not tried: moving Tailscale's state in a real network.
 
+Make the first release, as [Releasing](docs/releasing.md) says. Its owner has to choose a licence first.
+
 The acceptance tests of milestones 10, 11, 13 and 14 were not reviewed by a human before the
 implementation, so that review is still owed. Those of milestone 12 were approved on 27 December 2026, after the implementation.
 
@@ -89,6 +91,8 @@ needed, and why Home Assistant, UpSnap and Omada stay outside.
   of services while they write.
 - What AWS returns from GetFunctionCodeSigningConfig for a function without code signing has not been
   checked. We return only the function's name, which the `hashicorp/aws` provider accepts.
+- `make crash` covers what needs no containers: not databases, services or volumes. It kills processes,
+  which isn't a power cut. `tests/unit/crashing/flushes.py` looks for missing flushes, with strace.
 
 ## Pain points
 
@@ -115,6 +119,9 @@ been fixed. What the server itself lacks belongs in "Known gaps".
   [issue 21](https://github.com/tomstevens9/minicloud/issues/21).
 - **`test_databases.py::test_invalid_settings` can fail** if a database from the test before it is still
   being deleted, because it compares the lists before and after.
+- **Two tests of `test_main.py` can fail when they run at once.** Tests find a free port, close it, and give
+  it to their server. A server of another test that asks for any port can get it first, and then one test
+  talks to the other's server.
 - **Replaced images of services stay in Podman's store** until someone runs `podman image prune`. Copying
   the first content of a volume from an image that has a `VOLUME` may also leave an unnamed volume.
 - **Tests that use a server in another region need their own clients,** because the methods of `Server`

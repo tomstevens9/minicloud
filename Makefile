@@ -1,9 +1,11 @@
 .DEFAULT_GOAL := check
-.PHONY: setup check quick static format-check lint types dead-code workflows test unit fuzz acceptance docs fix
+.PHONY: setup check quick static format-check lint types dead-code workflows test unit fuzz acceptance crash docs fix
 
 UV := uv run --quiet
 # How many tests run at once. 0 runs them one by one. Those with containers need the most memory.
 WORKERS ?= 2
+# How long `make crash` starts new cases.
+SECONDS ?= 60
 
 setup: ## Install dependencies and create or update uv.lock
 	uv sync
@@ -47,6 +49,9 @@ fuzz: ## The property-based tests, with many more examples that are different ea
 acceptance: ## Only the tests with real clients
 	@$(UV) pytest -m alone tests/acceptance
 	@$(UV) pytest -n $(WORKERS) -m "not alone" tests/acceptance
+
+crash: ## Kill servers at random points and look for lost data. OPTIONS: see tests/unit/crashing
+	@PYTHONPATH=tests/unit:tests/acceptance $(UV) python -m crashing --seconds $(SECONDS) $(OPTIONS)
 
 docs: ## Build the doc site in the directory site
 	@uv run --quiet --locked --isolated --only-group docs mkdocs build --strict

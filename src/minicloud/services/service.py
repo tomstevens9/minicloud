@@ -18,6 +18,7 @@ from minicloud.parameters import Parameters
 from minicloud.podman import PodmanUnavailable
 from minicloud.services.containers import Containers, Images, Outside, name_prefix, remove_secrets
 from minicloud.services.errors import TaskNotFound
+from minicloud.services.importing import remove_interrupted_imports
 from minicloud.services.keeper import Keeper, SecretUnavailable, Shared
 from minicloud.services.models import (
     Cluster,
@@ -58,6 +59,7 @@ class Services:
 
         `max_memory` is for all tasks together, in MiB.
         """
+        self._directory = directory
         self._store = Store(directory)
         self._region = region
         self._identity = identity
@@ -112,6 +114,7 @@ class Services:
         while not self._files.take():
             await asyncio.sleep(_LOOK_AGAIN_AFTER)
         self._volumes.prepare()
+        await run_in_threadpool(self._remove_interrupted_imports)
         services = await run_in_threadpool(self._store.all_services)
         try:
             if services and not self._open:
@@ -124,6 +127,14 @@ class Services:
         for service in await run_in_threadpool(self._store.all_services):
             self._wake(service)
         await self._copies.start()
+
+    def _remove_interrupted_imports(self) -> None:
+        try:
+            remove_interrupted_imports(self._directory)
+        except OSError as error:
+            # They only take up space, so the services can start anyway.
+            entry = {"problem": "can't remove an interrupted import", "exception": str(error)}
+            _log.warning(json.dumps(entry))
 
     async def _remove_leftovers(self) -> None:
         """Those of a server that was killed. Containers are left to the keepers."""
