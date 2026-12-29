@@ -11,6 +11,7 @@ AWS-compatible object storage, identity and functions in Python. `SPEC.md` defin
 - `make quick`: the same static checks and nearly all unit tests, in about 2 minutes. No acceptance tests
 - `make fix`: apply formatting and safe lint fixes
 - `make acceptance`: only the tests with real clients
+- `make crash SECONDS=60`: kill servers at random points, and look for lost or inconsistent data. `OPTIONS="--seed SEED"` repeats a search, and `tests/unit/crashing` says how it works
 - `uv run pytest path/to/test.py -k name`: one test
 
 While working, run `make quick` and the acceptance tests of what you changed, not all of `make check`: it takes about 45 minutes.
