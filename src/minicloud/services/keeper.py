@@ -132,11 +132,16 @@ class Keeper:
 
     async def _run(self) -> None:
         failures = 0
+        deployment = None
         while not self._closing:
             self._wake.clear()
             service = None
             try:
                 service = await self._read()
+                if service and service.deployment != deployment:
+                    # It may be what repairs the service.
+                    deployment = service.deployment
+                    failures = 0
                 if service is None or service.status is not Status.ACTIVE:
                     if await self._finish_deletion(service):
                         return
@@ -219,7 +224,7 @@ class Keeper:
     # One task
 
     async def _run_task(self, service: Service) -> bool | None:
-        """Return whether it worked for a while, or None if it was not the task that ended it."""
+        """Return whether it worked for a while, or None if it was stopped before that."""
         definition = await run_in_threadpool(
             self._shared.store.get_definition, service.family, service.revision
         )
@@ -235,7 +240,6 @@ class Keeper:
             if not self._closing:
                 await self._wake.wait()
             return None
-        self._user_reason = None
         # Those of another family are no longer shown.
         self.logs = {key: log for key, log in self.logs.items() if key[0] == service.family}
         self.current = Task(
@@ -257,14 +261,19 @@ class Keeper:
             try:
                 await self._clean_up(definition)
             finally:
+                # It was only about this task, and nobody can stop the next one yet.
+                self._user_reason = None
                 self._shared.reserve(self.key, 0)
-        if code in (StopCode.BY_USER, StopCode.BY_SERVICE):
-            return None
-        self._warn("a task has stopped", reason)
         started_at, stopped_at = self.stopped[0].started_at, self.stopped[0].stopped_at
-        if started_at is None or stopped_at is None:
-            return False
-        return (stopped_at - started_at).total_seconds() > _WORKING_AFTER
+        worked = (
+            started_at is not None
+            and stopped_at is not None
+            and (stopped_at - started_at).total_seconds() > _WORKING_AFTER
+        )
+        if code in (StopCode.BY_USER, StopCode.BY_SERVICE):
+            return worked or None
+        self._warn("a task has stopped", reason)
+        return worked
 
     async def _live(self, service: Service, definition: Definition) -> tuple[StopCode, str]:
         """Run the containers until one ends, or the task should. Then stop them."""
