@@ -6,6 +6,7 @@ import hashlib
 import json
 import logging
 import platform
+import sqlite3
 import traceback
 import uuid
 from collections.abc import Callable, Sequence
@@ -183,7 +184,7 @@ class Functions:
     def _record(self, name: str, request_id: str, outcome: Outcome) -> None:
         try:
             self._store.record_invocation(name, request_id, outcome)
-        except Exception:
+        except (OSError, sqlite3.Error):
             # The function has run, so whoever is waiting still has to get the result.
             entry = {"function": name, "exception": traceback.format_exc()}
             _log.warning(json.dumps(entry))

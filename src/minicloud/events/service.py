@@ -142,7 +142,8 @@ class Events:
         """How long to wait after a step of the dispatcher, which an error doesn't stop."""
         try:
             return await step()
-        except Exception:
+        except Exception:  # noqa: BLE001
+            # Nothing starts the dispatcher again, so no more events would be delivered.
             _write_log(exception=traceback.format_exc())
             return _PAUSE_AFTER_ERROR
 
@@ -206,7 +207,8 @@ class Events:
         while True:
             try:
                 return await run_in_threadpool(store)
-            except Exception:
+            except Exception:  # noqa: BLE001
+                # Not only errors of the database: there may be too little memory for a thread.
                 _write_log(event=event.id, exception=traceback.format_exc())
                 await asyncio.sleep(_PAUSE_AFTER_ERROR)
 
@@ -247,7 +249,8 @@ class Events:
         except FunctionsError as problem:
             entry["error"] = type(problem).__name__
             error = f"{type(problem).__name__}: {problem}"
-        except Exception as problem:
+        except Exception as problem:  # noqa: BLE001
+            # The attempt has to count, or the event would be tried again without end.
             entry["exception"] = traceback.format_exc()
             error = type(problem).__name__
         else:

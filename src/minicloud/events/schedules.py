@@ -178,8 +178,9 @@ class Schedules:
                 try:
                     timetable = _parse(settings, _to_datetime(started_at))
                     due, following = timetable.latest(now), timetable.after(now)
-                except Exception:
-                    # For example, the machine's time zones may have been removed.
+                except Exception:  # noqa: BLE001
+                    # For example, the machine's time zones may have been removed. Anything that is
+                    # raised here would stop every other schedule too.
                     report(name, traceback.format_exc())
                     database.execute(
                         "UPDATE schedules SET next_due = ? WHERE name = ?",

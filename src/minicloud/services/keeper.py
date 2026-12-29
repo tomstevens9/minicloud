@@ -154,15 +154,16 @@ class Keeper:
                 elif worked is not None:
                     failures += 1
                     await self._pause(min(2 ** (failures - 1), _LONGEST_DELAY), service)
-            except Exception as error:
+            except Exception as error:  # noqa: BLE001
                 # Such as a full disk. Without this, nothing would look after the service.
                 failures += 1
                 self._warn("an error", repr(error))
                 delay = min(2 ** (failures - 1), _LONGEST_DELAY)
                 try:
                     await self._pause(delay, service)
-                except Exception:
-                    # The store can't be read either.
+                except Exception:  # noqa: BLE001
+                    # The store can't be read either. Nothing catches what is raised here, so the
+                    # service would be left alone.
                     await self._pause(delay, None)
 
     async def _remove_all(self) -> None:

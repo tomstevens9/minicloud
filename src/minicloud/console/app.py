@@ -121,7 +121,8 @@ class Console:
             return await self._show(request, key, path, str(entry["request_id"]))
         except ClientDisconnect:
             raise
-        except Exception as error:
+        except Exception as error:  # noqa: BLE001
+            # Whatever went wrong, the browser gets a page, and the log says what it was.
             status, message = _describe(error)
             if isinstance(error, NotAllowed):
                 entry["refused"] = error.action

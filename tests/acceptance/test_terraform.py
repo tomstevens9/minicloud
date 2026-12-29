@@ -56,24 +56,30 @@ PROVIDER_VERSION = "6.75.0"
 # By name: where a zip file comes from, and its SHA-256 for each architecture.
 DOWNLOADS = {
     "tofu": (
-        "https://github.com/opentofu/opentofu/releases/download/v1.13.13/"
-        f"tofu_1.13.13_linux_{ARCHITECTURE}.zip",
+        (
+            "https://github.com/opentofu/opentofu/releases/download/v1.13.13/"
+            f"tofu_1.13.13_linux_{ARCHITECTURE}.zip"
+        ),
         {
             "amd64": "fd5382d25a14f19fd03c6190407bd1e940492b81cbf72c00a6d0743a0eba7068",
             "arm64": "166c14e6ac6f13425a17f6167a2871f319ce6064c010d80b20138cc9047da235",
         },
     ),
     "terraform": (
-        "https://releases.hashicorp.com/terraform/1.17.3/"
-        f"terraform_1.17.3_linux_{ARCHITECTURE}.zip",
+        (
+            "https://releases.hashicorp.com/terraform/1.17.3/"
+            f"terraform_1.17.3_linux_{ARCHITECTURE}.zip"
+        ),
         {
             "amd64": "c020da3e2b9e6ab1484119034bfe4233aa2b1669fc10e2455edded020ccd0510",
             "arm64": "f776c79bfd8ab9c2ddef36a2a2c27b8b44f9cd0ab56f7e6ce1e39e5884a985db",
         },
     ),
     "provider": (
-        f"https://releases.hashicorp.com/terraform-provider-aws/{PROVIDER_VERSION}/"
-        f"terraform-provider-aws_{PROVIDER_VERSION}_linux_{ARCHITECTURE}.zip",
+        (
+            f"https://releases.hashicorp.com/terraform-provider-aws/{PROVIDER_VERSION}/"
+            f"terraform-provider-aws_{PROVIDER_VERSION}_linux_{ARCHITECTURE}.zip"
+        ),
         {
             "amd64": "6b59582cebdf72fbd59bb5d857c2e6c9e1621d3e6aac0ebd74ec86616de80c6a",
             "arm64": "928abd221fddebbe04b4a0f7ac65649b67cd56c4a4a49f941aa79103612f53a1",

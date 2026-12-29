@@ -580,20 +580,26 @@ def test_iam_request_with_malformed_authorization_is_refused(
         ("<Filter><S3Key><FilterRule/></S3Key></Filter>", "MalformedXML"),
         (
             # Everything else is there, so that only the second name is wrong.
-            "<CloudFunction>arn:aws:lambda:home-1:000000000000:function:x</CloudFunction>"
-            "<Event>s3:ObjectCreated:*</Event>"
-            "<Filter><S3Key><FilterRule><Name>suffix</Name><Name>prefix</Name><Value>a</Value>"
-            "</FilterRule></S3Key></Filter>",
+            (
+                "<CloudFunction>arn:aws:lambda:home-1:000000000000:function:x</CloudFunction>"
+                "<Event>s3:ObjectCreated:*</Event>"
+                "<Filter><S3Key><FilterRule><Name>suffix</Name><Name>prefix</Name><Value>a</Value>"
+                "</FilterRule></S3Key></Filter>"
+            ),
             "MalformedXML",
         ),
         (
-            "<Filter><S3Key><FilterRule><Name>infix</Name><Value>a</Value></FilterRule></S3Key>"
-            "</Filter>",
+            (
+                "<Filter><S3Key><FilterRule><Name>infix</Name><Value>a</Value></FilterRule></S3Key>"
+                "</Filter>"
+            ),
             "InvalidArgument",
         ),
         (
-            "<CloudFunction>arn:aws:sns:home-1:000000000000:x</CloudFunction>"
-            "<Event>s3:ObjectCreated:*</Event>",
+            (
+                "<CloudFunction>arn:aws:sns:home-1:000000000000:x</CloudFunction>"
+                "<Event>s3:ObjectCreated:*</Event>"
+            ),
             "InvalidArgument",
         ),
     ],

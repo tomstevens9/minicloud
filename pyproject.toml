@@ -45,6 +45,8 @@ select = [
     "E", "F", "I", "B", "UP", "S", "SIM", "RUF", "TID",
     # Dates without a time zone, forgotten breakpoints, and mistakes with loggers.
     "DTZ", "T10", "LOG",
+    # Errors that are caught without knowing which, and commas that may be missing in a list.
+    "BLE", "ISC004",
     # Silencing every check on a line instead of one.
     "PGH",
     # What would stop every request while it waits. ASYNC110 has findings, so it isn't selected.
