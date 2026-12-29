@@ -38,6 +38,7 @@ def run(
     """Run a command as a user would. It needs no credentials."""
     return subprocess.run(
         [sys.executable, "-m", "minicloud", command, "--data-dir", data_dir, file],
+        check=False,
         capture_output=True,
         text=True,
         umask=0o022,  # what most systems use, which lets other users read new files

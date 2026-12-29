@@ -39,13 +39,17 @@ _S3_ERRORS = {
     "InvalidLocationConstraint": (400, "The specified location constraint is not valid."),
     "InvalidPart": (
         400,
-        "One or more of the specified parts could not be found. The part might not have been "
-        "uploaded, or the specified entity tag might not have matched the part's entity tag.",
+        (
+            "One or more of the specified parts could not be found. The part might not have been "
+            "uploaded, or the specified entity tag might not have matched the part's entity tag."
+        ),
     ),
     "InvalidPartOrder": (
         400,
-        "The list of parts was not in ascending order. Parts list must be specified in order by "
-        "part number.",
+        (
+            "The list of parts was not in ascending order. Parts list must be specified in order "
+            "by part number."
+        ),
     ),
     "InvalidRange": (416, "The requested range cannot be satisfied."),
     "InvalidRequest": (400, "The request is not valid."),
@@ -54,8 +58,10 @@ _S3_ERRORS = {
     "KeyTooLongError": (400, "Your key is too long."),
     "MalformedXML": (
         400,
-        "The XML you provided was not well-formed or did not validate against our published "
-        "schema.",
+        (
+            "The XML you provided was not well-formed or did not validate against our published "
+            "schema."
+        ),
     ),
     "MaxMessageLengthExceeded": (400, "Your request was too large."),
     "MetadataTooLarge": (
@@ -67,8 +73,10 @@ _S3_ERRORS = {
     "NoSuchKey": (404, "The specified key does not exist."),
     "NoSuchUpload": (
         404,
-        "The specified multipart upload does not exist. The upload ID might be invalid, or the "
-        "multipart upload might have been aborted or completed.",
+        (
+            "The specified multipart upload does not exist. The upload ID might be invalid, or the "
+            "multipart upload might have been aborted or completed."
+        ),
     ),
     "NotImplemented": (501, "The request needs functionality that is not implemented."),
     "PreconditionFailed": (412, "At least one of the preconditions you specified did not hold."),
@@ -78,8 +86,10 @@ _S3_ERRORS = {
     ),
     "SignatureDoesNotMatch": (
         403,
-        "The request signature we calculated does not match the signature you provided. Check "
-        "your secret access key and signing method.",
+        (
+            "The request signature we calculated does not match the signature you provided. Check "
+            "your secret access key and signing method."
+        ),
     ),
     # Not in AWS's list, but it is what S3 sends.
     "XAmzContentSHA256Mismatch": (

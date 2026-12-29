@@ -189,7 +189,8 @@ class Gateway:
             refusal = error
         except ClientDisconnect:
             raise
-        except Exception as error:
+        except Exception as error:  # noqa: BLE001
+            # Whatever went wrong, the client gets an error like AWS's, and the log says what.
             entry["exception"] = traceback.format_exc()
             refusal = error
         if service == "lambda":

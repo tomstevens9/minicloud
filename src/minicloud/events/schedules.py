@@ -173,13 +173,14 @@ class Schedules:
                 "WHERE next_due <= ? ORDER BY next_due LIMIT ?",
                 (_to_number(now), _BATCH),
             ).fetchall()
-            for name, started_at, last_due in rows:
+            for name, started_at, previous in rows:
                 settings = _find(database, name).settings
                 try:
                     timetable = _parse(settings, _to_datetime(started_at))
                     due, following = timetable.latest(now), timetable.after(now)
-                except Exception:
-                    # For example, the machine's time zones may have been removed.
+                except Exception:  # noqa: BLE001
+                    # For example, the machine's time zones may have been removed. Anything that is
+                    # raised here would stop every other schedule too.
                     report(name, traceback.format_exc())
                     database.execute(
                         "UPDATE schedules SET next_due = ? WHERE name = ?",
@@ -187,7 +188,8 @@ class Schedules:
                     )
                     continue
                 # The times may have changed with the machine's time zones.
-                if due is not None and (last_due is None or _to_number(due) > last_due):
+                last_due = previous
+                if due is not None and (previous is None or _to_number(due) > previous):
                     self._queue_run(database, name, settings, due)
                     last_due = _to_number(due)
                 if following is None and settings.delete_when_finished:

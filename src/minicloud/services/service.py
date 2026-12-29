@@ -103,7 +103,7 @@ class Services:
             try:
                 await self._start_keepers()
                 return
-            except Exception as error:
+            except Exception as error:  # noqa: BLE001
                 # Such as a full disk. Without this, no service would run, and nothing would say so.
                 entry = {"problem": "services can't start", "exception": str(error) or repr(error)}
                 _log.warning(json.dumps(entry))

@@ -14,6 +14,7 @@ dependencies = [
 dev = [
     "boto3",
     "boto3-stubs[ecr,ecs,iam,lambda,rds,s3,scheduler,ssm]",
+    "coverage>=7.10",
     "mypy",
     # For functions in the tests, because it is pure Python.
     "pg8000",
@@ -23,6 +24,7 @@ dev = [
     "pytest-timeout",
     "pytest-xdist>=3.9.0",
     "ruff",
+    "shellcheck-py>=0.12.0.1",
     "vulture",
     "zizmor",
 ]
@@ -50,7 +52,27 @@ line-length = 100
 src = ["src", "tests"]
 
 [tool.ruff.lint]
-select = ["E", "F", "I", "B", "UP", "S", "SIM", "RUF", "TID"]
+select = [
+    "E", "F", "I", "B", "UP", "S", "SIM", "RUF", "TID",
+    # Dates without a time zone, forgotten breakpoints, and mistakes with loggers.
+    "DTZ", "T10", "LOG",
+    # Errors that are caught without knowing which, and commas that may be missing in a list.
+    "BLE", "ISC004",
+    # Silencing every check on a line instead of one.
+    "PGH",
+    # What would stop every request while it waits. ASYNC110 has findings, so it isn't selected.
+    "ASYNC100", "ASYNC105", "ASYNC109", "ASYNC115", "ASYNC116", "ASYNC2",
+    "C90",
+    # Mistakes from Pylint. PLW0108 has findings, and the rest is style.
+    "PLE", "PLW012", "PLW013", "PLW0177", "PLW02", "PLW04", "PLW06", "PLW07", "PLW15", "PLW1641",
+    "PLW21", "PLW29",
+    # Tests that can't fail, or that pass for the wrong reason. The rest of PT has findings or is style.
+    "PT010", "PT011", "PT014", "PT015", "PT025", "PT026", "PT030", "PT031",
+]
+
+[tool.ruff.lint.mccabe]
+# What the most complex function has, which is the gateway's _respond. Lower it when that gets simpler.
+max-complexity = 21
 
 [tool.ruff.lint.per-file-ignores]
 # Asserts, fake credentials, starting the server, and boto3.
@@ -65,6 +87,8 @@ select = ["E", "F", "I", "B", "UP", "S", "SIM", "RUF", "TID"]
 
 [tool.mypy]
 strict = true
+# A match that forgets a case, such as a new member of an enum, and conditions that are always true.
+enable_error_code = ["exhaustive-match", "truthy-bool"]
 
 # Only src, so that code used by nothing but a test counts as unused.
 [tool.vulture]
@@ -83,3 +107,18 @@ pythonpath = ["tests/acceptance", "tests/unit"]
 addopts = "-q --tb=short --strict-markers --import-mode=importlib --dist=loadgroup"
 timeout = 60
 markers = ["alone: fails if other tests run at the same time"]
+
+[tool.coverage.run]
+source_pkgs = ["minicloud"]
+branch = true
+# Also in the servers that tests start, and in the processes of pytest-xdist. A process that is killed
+# leaves no data. What runs in a container is never measured.
+patch = ["subprocess"]
+data_file = ".coverage/data"
+# Most of the processes that tests start don't use the package.
+disable_warnings = ["module-not-imported", "no-data-collected"]
+
+[tool.coverage.report]
+show_missing = true
+skip_covered = true
+sort = "cover"

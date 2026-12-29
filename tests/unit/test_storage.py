@@ -332,7 +332,7 @@ def test_part_that_arrives_after_the_end_is_discarded(
                 storage.abort_upload("bucket", "key", upload_id)
             case "complete":
                 storage.complete_upload("bucket", "key", upload_id, [part])
-            case "delete-bucket":
+            case _:
                 storage.delete_bucket("bucket")
         late.commit()
 

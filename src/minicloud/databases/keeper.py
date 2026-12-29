@@ -123,7 +123,7 @@ class Keeper:
             try:
                 await self._keep()
                 return
-            except Exception as error:
+            except Exception as error:  # noqa: BLE001
                 # Such as a full disk. Without this, nothing would look after the instance.
                 self._report("an error", error)
                 self._serving = False

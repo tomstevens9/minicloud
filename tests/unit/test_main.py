@@ -128,6 +128,7 @@ def test_server_refuses_data_from_an_interrupted_restore(tmp_path: Path) -> None
 
     result = subprocess.run(
         [sys.executable, "-m", "minicloud", "--data-dir", tmp_path],
+        check=False,
         env=os.environ
         | {
             "MINICLOUD_ADMIN_ACCESS_KEY_ID": "admin",
@@ -153,6 +154,7 @@ def test_port_in_use_is_explained_in_one_line(tmp_path: Path, option: str) -> No
                 *(sys.executable, "-m", "minicloud", "--data-dir", tmp_path / "data"),
                 *itertools.chain(*ports.items()),
             ],
+            check=False,
             env=os.environ
             | {
                 "MINICLOUD_ADMIN_ACCESS_KEY_ID": "admin",

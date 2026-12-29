@@ -60,7 +60,8 @@ def main() -> None:
             get_remaining_time_in_millis=lambda: max(0, int((deadline - time.monotonic()) * 1000)),
         )
         payload = _to_json(handler(json.loads(event), context))
-    except Exception as error:
+    except Exception as error:  # noqa: BLE001
+        # The handler is someone else's code, which can raise anything.
         _finish(b"E", _describe(error))
     else:
         _finish(b"S", payload)

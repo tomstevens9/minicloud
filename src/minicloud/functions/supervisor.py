@@ -128,8 +128,10 @@ class _Run:
                 if length > self._settings["max_payload"]:
                     return (
                         "Function.ResponseSizeTooLarge",
-                        f"Response payload size exceeded maximum allowed payload size "
-                        f"({self._settings['max_payload']} bytes).",
+                        (
+                            f"Response payload size exceeded maximum allowed payload size "
+                            f"({self._settings['max_payload']} bytes)."
+                        ),
                     )
                 if length >= 0 and len(self._output) >= _HEADER + length:
                     return None

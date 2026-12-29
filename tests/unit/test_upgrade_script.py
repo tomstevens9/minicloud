@@ -66,6 +66,7 @@ class Machine:
         assert bash
         return subprocess.run(
             [bash, "-s", "--", *arguments],
+            check=False,
             input=STAND_INS + script,
             capture_output=True,
             text=True,

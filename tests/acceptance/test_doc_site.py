@@ -48,7 +48,12 @@ class Checkout:
         environment = {name: value for name, value in os.environ.items() if name != "VIRTUAL_ENV"}
         environment["UV_PROJECT_ENVIRONMENT"] = str(self.directory / ".venv")
         return subprocess.run(
-            [make, "docs"], cwd=self.directory, env=environment, capture_output=True, text=True
+            [make, "docs"],
+            check=False,
+            cwd=self.directory,
+            env=environment,
+            capture_output=True,
+            text=True,
         )
 
     def documents(self) -> list[Path]:

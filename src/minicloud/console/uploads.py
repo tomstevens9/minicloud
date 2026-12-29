@@ -159,6 +159,9 @@ async def _receive(visit: Visit, body: AsyncIterator[bytes]) -> str:
                         if len(waiting) >= _CHUNK:
                             await run_in_threadpool(file.write, waiting)
                             waiting = bytearray()
+                    case _:
+                        # The content of a field that isn't the file.
+                        pass
     raise BadRequest(_NO_FILE if file is None else "The file didn't arrive completely.")
 
 

@@ -856,7 +856,10 @@ class Installation:
         """The events that have failed for the last time."""
         command = [sys.executable, "-m", "minicloud", "failed-events"]
         result = subprocess.run(
-            [*command, "--data-dir", str(self.data_dir)], capture_output=True, text=True
+            [*command, "--data-dir", str(self.data_dir)],
+            check=False,
+            capture_output=True,
+            text=True,
         )
         assert result.returncode == 0, result.stderr
         return [json.loads(line) for line in result.stdout.splitlines()]
@@ -890,7 +893,7 @@ def zip_files(files: Mapping[str, str | bytes]) -> bytes:
 def run_podman(*arguments: str) -> str:
     program = shutil.which("podman")
     assert program, "these tests need Podman: https://podman.io/docs/installation"
-    result = subprocess.run([program, *arguments], capture_output=True, text=True)
+    result = subprocess.run([program, *arguments], check=False, capture_output=True, text=True)
     assert result.returncode == 0, result.stdout + result.stderr
     return result.stdout
 
@@ -1156,7 +1159,7 @@ def function_runtime() -> None:
     # Several workers may get here at once, and only the first may build them.
     with (Path(tempfile.gettempdir()) / f"minicloud-tests-{os.getuid()}.lock").open("w") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
-        result = subprocess.run(command, capture_output=True, text=True)
+        result = subprocess.run(command, check=False, capture_output=True, text=True)
     assert result.returncode == 0, result.stderr
 
 
@@ -1196,6 +1199,7 @@ def browser_address() -> Iterator[str]:
     image = f"localhost/minicloud-test-browser:{version('playwright')}"
     built = subprocess.run(
         [program, "build", "--tag", image, "-"],
+        check=False,
         input=BROWSER_CONTAINERFILE,
         capture_output=True,
         text=True,

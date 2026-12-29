@@ -35,7 +35,9 @@ def notes(directory: Path, tag: str, version: str) -> subprocess.CompletedProces
     script = shutil.copy(ROOT / ".github" / "release_notes.py", directory / ".github")
     (directory / "pyproject.toml").write_text(f'[project]\nversion = "{version}"\n')
     (directory / "CHANGELOG.md").write_text(CHANGELOG)
-    return subprocess.run([sys.executable, script, tag], capture_output=True, text=True)
+    return subprocess.run(
+        [sys.executable, script, tag], check=False, capture_output=True, text=True
+    )
 
 
 def test_notes_are_the_entry_of_the_version(tmp_path: Path) -> None:

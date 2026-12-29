@@ -43,7 +43,12 @@ def test_failed_restore_leaves_the_service_and_its_data_alone(tmp_path: Path, ba
     assert bash
 
     result = subprocess.run(
-        [bash], input=STAND_INS + commands, env=os.environ, capture_output=True, text=True
+        [bash],
+        check=False,
+        input=STAND_INS + commands,
+        env=os.environ,
+        capture_output=True,
+        text=True,
     )
 
     assert "systemctl" not in result.stdout

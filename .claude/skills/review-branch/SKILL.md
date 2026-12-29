@@ -17,13 +17,14 @@ fix something, finish the report first and treat the fix as a separate task.
 ## 1. Set up
 
 - The target is the branch named in the arguments, or the current one. Compare it with where it
-  left `main`: `git diff main...BRANCH`. Fetch first, so that neither is out of date.
+  left `origin/main`: `git diff origin/main...BRANCH`. Fetch first, so that neither is out of date.
+  Don't use the local `main`, which isn't updated when a pull request is merged.
 - Leave the user's checkout as it is. If the branch isn't checked out, or there are uncommitted
   changes, work in a temporary `git worktree` outside the repository and remove it afterwards.
   Mention uncommitted changes, since they aren't part of the review.
 - Read the commits in order as well as the final diff. A test that was approved and later changed
   looks new in the diff, and only the history shows the change.
-- Judge the branch by the rules on `main`. If the branch edits `CLAUDE.md`, `SPEC.md`, the
+- Judge the branch by the rules on `origin/main`. If the branch edits `CLAUDE.md`, `SPEC.md`, the
   `Makefile` or tool settings, those edits are themselves under review.
 
 Run `make check` early (after `make setup` in a new worktree), and quote any failure. If it can't
@@ -38,7 +39,7 @@ they agreed. List each one with its commit, and let the user confirm it. These a
 
 - **Changed acceptance tests.** Any edit, deletion, skip or loosened assertion in
   `tests/acceptance/` after the commit that introduced the test:
-  `git log --reverse -p main..BRANCH -- tests/acceptance`. Include `conftest.py`, where one change
+  `git log --reverse -p origin/main..BRANCH -- tests/acceptance`. Include `conftest.py`, where one change
   can weaken every test. Say what the test no longer proves, and whether AWS's documentation
   supports the change.
 - **Silenced checks.** New `noqa`, `type: ignore`, ignored rules or relaxed settings, including in

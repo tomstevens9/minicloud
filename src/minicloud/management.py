@@ -70,8 +70,9 @@ class Management:
         try:
             for check in self._checks:
                 await run_in_threadpool(check)
-        except Exception:
-            # The reason is only for the log, because anyone on this machine can ask.
+        except Exception:  # noqa: BLE001
+            # Whatever stops a check from working, the server isn't healthy. The reason is only
+            # for the log, because anyone on this machine can ask.
             entry["exception"] = traceback.format_exc()
             return PlainTextResponse("unavailable", 503)
         return PlainTextResponse("ok")

@@ -110,8 +110,6 @@ been fixed. What the server itself lacks belongs in "Known gaps".
   tests at once, so check first that no other session runs a suite.
 - **SIGTERM and Ctrl+C stop the server in different ways.** SIGTERM cancels every task, and Ctrl+C lets
   them finish. A bug hid in that difference during milestone 10, and nearly all tests use SIGTERM.
-- **The `review-branch` skill compares with `main`,** but the local `main` isn't updated when a pull
-  request is merged. The diff then has older changes in it. `origin/main` would be right.
 - **Nothing may run in a test machine until systemd has turned its controllers on.** A `podman exec`
   before that stops systemd from doing so, and then no container in the machine can start: crun reports
   `opening file memory.max for writing: No such file or directory`. Call `wait_for_controllers` after each

@@ -105,6 +105,7 @@ def check_upgrade(data: Path, *options: str) -> subprocess.CompletedProcess[str]
         [sys.executable, "-m", "minicloud", "check-upgrade", "--data-dir", data, *options],
         env=os.environ
         | {"MINICLOUD_ADMIN_ACCESS_KEY_ID": "admin", "MINICLOUD_ADMIN_SECRET_ACCESS_KEY": "secret"},
+        check=False,
         capture_output=True,
         text=True,
     )
