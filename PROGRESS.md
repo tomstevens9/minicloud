@@ -113,6 +113,9 @@ been fixed. What the server itself lacks belongs in "Known gaps".
   [issue 21](https://github.com/tomstevens9/minicloud/issues/21).
 - **`test_databases.py::test_invalid_settings` can fail** if a database from the test before it is still
   being deleted, because it compares the lists before and after.
+- **Two tests of `test_main.py` can fail when they run at once.** Tests find a free port, close it, and give
+  it to their server. A server of another test that asks for any port can get it first, and then one test
+  talks to the other's server.
 - **Replaced images of services stay in Podman's store** until someone runs `podman image prune`. Copying
   the first content of a volume from an image that has a `VOLUME` may also leave an unnamed volume.
 - **Tests that use a server in another region need their own clients,** because the methods of `Server`

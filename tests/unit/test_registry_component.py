@@ -86,9 +86,11 @@ def test_password_expires_after_12_hours(identity: Identity) -> None:
 def test_files_wait_for_a_backup(tmp_path: Path) -> None:
     data, scratch = tmp_path / "data", tmp_path / "scratch"
     scratch.mkdir()
-    with closing(open_registry(data, 0.1)) as registry:
+    # With the short delay, a slow machine could lose the layer before the image is complete.
+    with closing(open_registry(data, 60)) as registry:
         registry.create_repository("app")
         push_image(registry, b"deleted", "old")
+    with closing(open_registry(data, 0.1)) as registry:
         with snapshot(data, scratch) as files:
             registry.delete_images("app", [ImageId(tag="old")])
 

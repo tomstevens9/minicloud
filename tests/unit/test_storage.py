@@ -5,12 +5,14 @@ import os
 import resource
 import sqlite3
 import threading
+import time
 from collections.abc import Iterator
 from contextlib import contextmanager
 from pathlib import Path
 
 import pytest
 
+from minicloud.backup_lock import BackupLock
 from minicloud.storage import (
     BucketNotFound,
     CompletedPart,
@@ -24,6 +26,7 @@ from minicloud.storage import (
     StorageError,
     UploadNotFound,
     schema,
+    snapshot,
 )
 
 PROPERTIES = ObjectProperties("text/plain")
@@ -453,3 +456,33 @@ def test_impossible_notifications_are_refused(
     with pytest.raises(InvalidNotifications):
         storage.set_notifications("bucket", notifications)
     assert storage.get_notifications("bucket") == []
+
+
+def test_files_are_removed_after_a_backup_even_if_waiting_for_it_fails(
+    storage: Storage, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr("minicloud.storage.files._TRY_AGAIN_AFTER", 0.01)
+    failed = threading.Event()
+    for_removal = BackupLock.for_removal
+
+    @contextmanager
+    def fail_once(lock: BackupLock, *, wait: bool) -> Iterator[None]:
+        if wait and not failed.is_set():
+            failed.set()
+            raise OSError("too many open files")
+        with for_removal(lock, wait=wait):
+            yield
+
+    monkeypatch.setattr(BackupLock, "for_removal", fail_once)
+    scratch = tmp_path / "scratch"
+    scratch.mkdir()
+    put(storage, "first")
+    put(storage, "second")
+    with snapshot(tmp_path, scratch):
+        storage.delete_objects("bucket", ["first"])
+        assert failed.wait(10)
+        storage.delete_objects("bucket", ["second"])
+    deadline = time.monotonic() + 10
+    while list((tmp_path / "objects").iterdir()):
+        assert time.monotonic() < deadline
+        time.sleep(0.01)

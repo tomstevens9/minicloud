@@ -4,10 +4,13 @@ The volume gets the file under the name that a restored backup has. Its files ar
 when a container first uses it, with their owners, which only a container can do.
 """
 
+import fcntl
 import os
 import shutil
 import tarfile
 import tempfile
+from collections.abc import Iterator
+from contextlib import contextmanager
 from pathlib import Path, PurePosixPath
 from typing import IO
 
@@ -18,6 +21,7 @@ from minicloud.services.volumes import BACKUP, SHARED
 
 # Containers have the users and groups below this, as Podman sets them up by default.
 _OWNERS = 65536
+_WORK = "import-"
 
 
 def import_volume(directory: Path, name: str, source: Path, min_free: int) -> None:
@@ -36,7 +40,10 @@ def import_volume(directory: Path, name: str, source: Path, min_free: int) -> No
     volume = directory / SHARED / name
     # First, because copying may take a while.
     _check_unused(directory, volume)
-    with tempfile.TemporaryDirectory(prefix="import-", dir=directory) as work:
+    with (
+        _locked(directory, fcntl.LOCK_SH),
+        tempfile.TemporaryDirectory(prefix=_WORK, dir=directory) as work,
+    ):
         new = Path(work) / "volume"
         new.mkdir()
         with source.open("rb") as file, (new / BACKUP).open("w+b") as copy:
@@ -51,6 +58,28 @@ def import_volume(directory: Path, name: str, source: Path, min_free: int) -> No
         # This would fail if there were files in the volume by now.
         new.rename(volume)
         _flush(volume.parent)
+
+
+def remove_interrupted_imports(directory: Path) -> None:
+    """Remove what imports that were killed have left, unless another one is running now."""
+    try:
+        with _locked(directory, fcntl.LOCK_EX | fcntl.LOCK_NB):
+            for work in directory.glob(f"{_WORK}*"):
+                shutil.rmtree(work)
+    except BlockingIOError:
+        # The next start of the server removes them.
+        pass
+
+
+@contextmanager
+def _locked(directory: Path, how: int) -> Iterator[None]:
+    """Lock the directory itself. Imports share the lock, and it goes when a process is killed."""
+    descriptor = os.open(directory, os.O_RDONLY)
+    try:
+        fcntl.flock(descriptor, how)
+        yield
+    finally:
+        os.close(descriptor)
 
 
 def _check_unused(directory: Path, volume: Path) -> None:
