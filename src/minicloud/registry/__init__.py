@@ -26,10 +26,12 @@ from minicloud.registry.models import (
     Page,
     Repository,
 )
+from minicloud.registry.schema import STEPS
 from minicloud.registry.snapshot import snapshot
 from minicloud.registry.store import Registry
 
 __all__ = [
+    "STEPS",
     "Deletion",
     "Failure",
     "Image",

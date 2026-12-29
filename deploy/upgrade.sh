@@ -59,6 +59,9 @@ main() {
     esac
   done
   if [ "$(id -u)" != 0 ]; then echo "run this as root" >&2; exit 1; fi
+  # The same lock as offsite-backup.sh, which uses the files that this replaces.
+  exec 9> /run/minicloud-offsite.lock
+  flock --nonblock 9 || { echo "an off-site backup or another upgrade is running" >&2; exit 1; }
   cd /opt/minicloud
   if [ -n "$(git status --porcelain --untracked-files=no)" ]; then
     echo "/opt/minicloud has changes of its own. Undo them first" >&2
@@ -95,10 +98,10 @@ main() {
   fi
 
   # With the old version, so before its files are replaced.
-  local backup health
+  local backup health host
   backup=/var/backups/minicloud/$(date +%Y-%m-%d-%H%M%S).tar
   install -d -o minicloud -g minicloud -m 700 /var/backups/minicloud
-  (cd / && runuser -u minicloud -- /opt/minicloud/.venv/bin/python -m minicloud backup --data-dir /var/lib/minicloud "$backup")
+  (cd / && runuser -u minicloud -- /opt/minicloud/.venv/bin/python -m minicloud backup --data-dir /var/lib/minicloud --min-free-mib "$(option --min-free-mib 1024)" "$backup")
 
   trap put_back EXIT
   if [ -n "$tag" ]; then
@@ -124,7 +127,10 @@ main() {
   fi
   systemctl restart minicloud
 
-  health=http://$(option --host 127.0.0.1):$(option --management-port 9001)/health
+  host=$(option --host 127.0.0.1)
+  # In a URL, an IPv6 address needs brackets.
+  if [[ $host == *:* ]]; then host="[$host]"; fi
+  health=http://$host:$(option --management-port 9001)/health
   for _ in $(seq 60); do
     if [ "$(curl --silent --max-time 2 "$health")" = ok ]; then
       echo "Changed from $(describe "$old") to $(describe HEAD). The backup from before is $backup"

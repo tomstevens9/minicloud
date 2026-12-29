@@ -138,6 +138,8 @@ def load_settings(arguments: Sequence[str], environment: Mapping[str, str]) -> S
     parser = argparse.ArgumentParser(
         prog="minicloud",
         description="Start the server. To copy its data, see `backup --help` and `restore --help`. "
+        "To see what this version would change in the data of another, put `check-upgrade` before "
+        "the server's own options. "
         "To prepare it for containers, see `build-runtime --help`. To see the events "
         "that functions failed to handle, see `failed-events --help`. To create a volume from "
         "files, or remove one, see `import-volume --help` and `remove-volume --help`.",

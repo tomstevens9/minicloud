@@ -30,10 +30,12 @@ from minicloud.services.models import (
     TaskStatus,
     Volume,
 )
+from minicloud.services.schema import STEPS
 from minicloud.services.service import Services
 from minicloud.services.snapshot import remove_volume, snapshot
 
 __all__ = [
+    "STEPS",
     "Cluster",
     "ClusterNotEmpty",
     "ClusterNotFound",

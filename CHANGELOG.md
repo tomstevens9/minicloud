@@ -22,6 +22,7 @@ The first release. Mini cloud runs on one Linux machine, and works with unmodifi
 - [A systemd service](docs/operations.md), with a health check and structured logs.
 - Backups while the server runs, and restoring them. Optionally, encrypted off-site backups every night.
 - `deploy/upgrade.sh` makes a backup and installs the newest version, or a release that you choose. It refuses to go back to a version that can't read the current data.
+- `python -m minicloud check-upgrade` shows [what an upgrade would change](docs/operations.md#seeing-what-an-upgrade-would-change) in the format of the data.
 - `python -m minicloud --version` shows the version, and so does the log at each start.
 
 ### If you installed it before this release

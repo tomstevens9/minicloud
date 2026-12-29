@@ -1,11 +1,13 @@
 .DEFAULT_GOAL := check
-.PHONY: setup check quick static format-check lint types dead-code workflows shell test unit acceptance coverage docs fix
+.PHONY: setup check quick static format-check lint types dead-code workflows shell test unit acceptance coverage crash docs fix
 
 UV := uv run --quiet
 # How many tests run at once. 0 runs them one by one. Those with containers need the most memory.
 WORKERS ?= 2
 # What `make coverage` runs.
 TESTS ?= tests/unit
+# How long `make crash` starts new cases.
+SECONDS ?= 60
 
 setup: ## Install dependencies and create or update uv.lock
 	uv sync
@@ -54,6 +56,9 @@ coverage: ## Which lines of src the unit tests run, or others: make coverage TES
 	@$(UV) coverage run -m pytest -n $(WORKERS) -m "not alone" $(TESTS) || [ $$? = 5 ]
 	@$(UV) coverage combine --quiet
 	@$(UV) coverage report
+
+crash: ## Kill servers at random points and look for lost data. OPTIONS: see tests/unit/crashing
+	@PYTHONPATH=tests/unit:tests/acceptance $(UV) python -m crashing --seconds $(SECONDS) $(OPTIONS)
 
 docs: ## Build the doc site in the directory site
 	@uv run --quiet --locked --isolated --only-group docs mkdocs build --strict

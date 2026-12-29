@@ -12,6 +12,7 @@ AWS-compatible object storage, identity and functions in Python. `SPEC.md` defin
 - `make fix`: apply formatting and safe lint fixes
 - `make acceptance`: only the tests with real clients
 - `make coverage`: which lines of `src` the unit tests run, also in servers that they start. For others, `make coverage TESTS=path/to/tests`. There is no minimum
+- `make crash SECONDS=60`: kill servers at random points, and look for lost or inconsistent data. `OPTIONS="--seed SEED"` repeats a search, and `tests/unit/crashing` says how it works
 - `uv run pytest path/to/test.py -k name`: one test
 
 While working, run `make quick` and the acceptance tests of what you changed, not all of `make check`: it takes about 45 minutes.
