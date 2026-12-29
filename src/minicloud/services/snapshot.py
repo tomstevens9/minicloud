@@ -16,9 +16,11 @@ from typing import IO
 from minicloud.database import copy_database
 from minicloud.live_copy import Output, ask_for_copy
 from minicloud.podman import act_as_container
+from minicloud.services import schema
 from minicloud.services.errors import InvalidSetting
 from minicloud.services.store import DATABASE, Store
 from minicloud.services.volumes import BACKUP, SHARED, copy_command
+from minicloud.verification import Findings, check_archive, checked_database
 
 _LOCK = "lock"
 # How long to wait for a server that is starting or stopping.
@@ -131,3 +133,15 @@ def remove_volume(directory: Path, name: str) -> None:
     if asyncio.run(act_as_container(command, removed / "podman")):
         raise OSError(f"some files are left in {removed}")
     shutil.rmtree(removed)
+
+
+def verify(directory: Path, findings: Findings) -> None:
+    """Check what a backup of this component was restored to.
+
+    This only checks that the archive of each shared volume can be read, not what is in its files.
+    """
+    with checked_database(directory / DATABASE, schema.STEPS, findings):
+        pass
+    for volume in sorted((directory / SHARED).glob("*")):
+        findings.checked["archives of volumes"] += 1
+        check_archive(volume / BACKUP, f"the volume {volume.name}", findings)

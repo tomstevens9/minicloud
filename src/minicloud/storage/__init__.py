@@ -34,7 +34,7 @@ from minicloud.storage.models import (
     PartListing,
     UploadListing,
 )
-from minicloud.storage.snapshot import newest_event, snapshot
+from minicloud.storage.snapshot import newest_event, snapshot, verify
 from minicloud.storage.store import DataDirectoryInUse, Storage
 
 __all__ = [
@@ -73,4 +73,5 @@ __all__ = [
     "UploadNotFound",
     "newest_event",
     "snapshot",
+    "verify",
 ]

@@ -316,7 +316,7 @@ systemctl start minicloud-offsite-backup.service
 systemctl enable --now minicloud-offsite-backup.timer
 ```
 
-- Nothing tells you when a backup fails. `systemctl status minicloud-offsite-backup` shows the last one, and `journalctl -u minicloud-offsite-backup` those before.
+- Nothing tells you when a backup fails. `systemctl status minicloud-offsite-backup` shows the last one, and `journalctl -u minicloud-offsite-backup` those before. [Testing off-site backups](#testing-off-site-backups) also notices when they have stopped.
 - The disk needs room for one more copy of the data while a backup is made, and for two more of the databases and volumes.
 - Someone who takes over this machine can delete the off-site backups too, because the key is on it.
 
@@ -334,6 +334,67 @@ install -o minicloud -g minicloud -m 600 /root/minicloud-offsite/var/backups/min
 ```
 
 Then follow [Restoring](#restoring), which uses the newest file in `/var/backups/minicloud`. On a new machine, follow [Installing](#installing) first and create `/etc/minicloud-offsite` again, with the old password. The old settings are in `/root/minicloud-offsite/etc/minicloud/minicloud.env`. Remove `/root/minicloud-offsite` afterwards, because it contains secrets.
+
+## Testing off-site backups
+
+A backup that nobody has restored may not work. This restores the newest off-site backup every Sunday, checks it, and removes it again. It needs the [off-site backups](#backing-up-off-site) from above. Run the first one now, and turn on the weekly ones:
+
+```bash
+cp /opt/minicloud/deploy/minicloud-restore-drill.* /etc/systemd/system/
+systemctl daemon-reload
+systemctl start minicloud-restore-drill.service
+systemctl enable --now minicloud-restore-drill.timer
+```
+
+This shows the result:
+
+```bash
+systemctl show --property Result --value minicloud-restore-drill
+journalctl -u minicloud-restore-drill -o cat --no-pager -n 30
+```
+
+The last line says `The restore drill passed`, or `The restore drill FAILED while` and what it was doing. The lines before that say why. After a failure, the unit is also in `systemctl --failed`. **Nothing else tells you,** so look at it now and then.
+
+A drill that passes has shown that:
+
+- the newest backup is at most 48 hours old
+- the restic repository is complete, and a random 5% of its data is undamaged, as is all the data of the newest backup
+- the password in `/etc/minicloud-offsite` opens it, and the restore command accepts it
+- the settings with the admin's secret are in it
+- the server's own databases are undamaged, such as those with users, schedules and parameters
+- every object, part of an unfinished upload, function and image layer is there, and matches the checksum from when it was stored
+
+It has **not** shown that:
+
+- PostgreSQL databases start, or that their contents are undamaged. It only reads the archive of each one to its end, and looks for the files that PostgreSQL can't start without
+- the files in shared volumes are what they should be. It only reads each archive to its end
+- a server starts on the restored data, and its functions and services run
+- older backups can be restored
+- you still have a copy of the password somewhere else, or could set up a new machine
+
+So also [restore](#restoring) a backup on another machine now and then, and open what you keep in it.
+
+The drill doesn't use the running server or its data, but it does need the disk and the network:
+
+- It downloads the whole backup, which some providers charge for.
+- It needs free space for two more copies of the data, and refuses to start fetching if less than 1,024 MiB would stay free for the server.
+- A backup and a drill never run at once. Each waits for the other to finish.
+- The restored copy contains secret keys. It is in `/var/backups/minicloud-restore-drill`, which only root and the server's user can read, and is removed at the end, also after a failure. If the machine loses power or the script is killed with SIGKILL, the copy stays until the next drill. Remove it yourself if there won't be one.
+
+To change the limits, add any of these to `/etc/minicloud-offsite/env`. If you changed `--min-free-mib` for the server, use the same number here:
+
+```
+DRILL_MAX_AGE_HOURS=48
+DRILL_MIN_FREE_MIB=1024
+DRILL_SAMPLE_PERCENT=5
+```
+
+To check a backup that you restored yourself, before a server uses it:
+
+```
+cd /
+runuser -u minicloud -- /opt/minicloud/.venv/bin/python -m minicloud verify --data-dir /var/lib/minicloud.restored
+```
 
 ## Finding problems
 

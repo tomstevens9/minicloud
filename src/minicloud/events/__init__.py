@@ -16,7 +16,7 @@ from minicloud.events.schedules import (
     check_schedule_name,
 )
 from minicloud.events.service import Events
-from minicloud.events.snapshot import snapshot
+from minicloud.events.snapshot import snapshot, verify
 
 __all__ = [
     "GROUP",
@@ -33,4 +33,5 @@ __all__ = [
     "check_schedule_name",
     "failed_events",
     "snapshot",
+    "verify",
 ]

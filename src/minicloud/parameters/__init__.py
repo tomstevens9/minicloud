@@ -10,7 +10,7 @@ from minicloud.parameters.errors import (
 )
 from minicloud.parameters.models import Page, Parameter
 from minicloud.parameters.names import check_name
-from minicloud.parameters.snapshot import snapshot
+from minicloud.parameters.snapshot import snapshot, verify
 from minicloud.parameters.store import Parameters
 
 __all__ = [
@@ -25,4 +25,5 @@ __all__ = [
     "TooManyParameters",
     "check_name",
     "snapshot",
+    "verify",
 ]

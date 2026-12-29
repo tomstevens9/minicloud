@@ -15,7 +15,7 @@ from minicloud.functions.image import build_image
 from minicloud.functions.models import Function, Invocation, Outcome, Page, Settings
 from minicloud.functions.service import API_PORT, Functions
 from minicloud.functions.settings import MAX_EVENT, RUNTIME, check_name
-from minicloud.functions.snapshot import snapshot
+from minicloud.functions.snapshot import snapshot, verify
 
 __all__ = [
     "API_PORT",
@@ -39,4 +39,5 @@ __all__ = [
     "build_image",
     "check_name",
     "snapshot",
+    "verify",
 ]

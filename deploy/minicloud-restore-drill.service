@@ -1,0 +1,19 @@
+# Optional. See docs/operations.md for how to install this.
+
+[Unit]
+Description=Try to restore the newest off-site backup of Mini cloud
+Wants=network-online.target
+# If both are due when the machine starts, the backup goes first.
+After=network-online.target minicloud-offsite-backup.service
+
+[Service]
+Type=oneshot
+ExecStart=/bin/bash /opt/minicloud/deploy/restore-drill.sh
+# A backup that is due in the meantime waits for up to 6 hours.
+TimeoutStartSec=5h
+CacheDirectory=minicloud-offsite
+Environment=RESTIC_CACHE_DIR=/var/cache/minicloud-offsite
+Nice=10
+IOSchedulingClass=idle
+# The drill has no use for the server's own data, so it can't touch it even by mistake.
+InaccessiblePaths=-/var/lib/minicloud -/var/lib/minicloud-containers
