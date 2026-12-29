@@ -1,6 +1,7 @@
 """Starts the server, or copies its data.
 
 python -m minicloud --data-dir DIR --port PORT
+python -m minicloud --version
 python -m minicloud backup --data-dir DIR FILE
 python -m minicloud restore --data-dir DIR FILE
 python -m minicloud build-runtime
@@ -22,6 +23,7 @@ import sys
 import tempfile
 from collections.abc import Iterator, Mapping, Sequence
 from contextlib import contextmanager, suppress
+from datetime import UTC, datetime
 from ipaddress import ip_address
 from pathlib import Path
 from types import FrameType
@@ -55,6 +57,7 @@ from minicloud.podman import PodmanUnavailable
 from minicloud.registry import Registry
 from minicloud.services import Outside, Services, ServicesError, ServicesUnavailable
 from minicloud.settings import (
+    VERSION,
     CopySettings,
     SettingsError,
     load_build_settings,
@@ -297,6 +300,8 @@ def _start(arguments: Sequence[str]) -> None:
             _listen_for_functions(runtime_dir / "api"),
         ]
         management_socket = _listen(settings.host, settings.management_port)
+        now = datetime.now(UTC).isoformat(timespec="milliseconds")
+        _log.info(json.dumps({"time": now, "message": "starting", "version": VERSION}))
         gateway = Gateway(
             users,
             objects,

@@ -28,6 +28,7 @@ Work is finished only when everything in `make check` passes, here or in CI on t
 - Components use each other only through their public interfaces.
 - Don't silence a check with `noqa`, `type: ignore` or a config change without asking. Fix the code instead if it can be fixed.
 - Every `noqa` names its rule, and has a comment beside it that says why this code can't meet the rule. "Needed here" is not a reason: say what would go wrong. The same goes for `type: ignore`.
+- Add what people who run or use the server will notice to "Unreleased" in `CHANGELOG.md`. `docs/releasing.md` says how, and what counts as a breaking change.
 - Ask before adding a runtime dependency or going beyond the current milestone.
 
 ## Working style

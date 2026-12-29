@@ -17,10 +17,12 @@ nav:
   - Services: docs/services.md
   - Moving an app in: docs/moving.md
   - OpenTofu and Terraform: docs/terraform.md
+  - Changelog: CHANGELOG.md
   - Project:
       - Specification: SPEC.md
       - Progress: PROGRESS.md
       - Rules for contributing: CLAUDE.md
+      - Releasing: docs/releasing.md
 # With --strict, each of these makes the build fail.
 validation:
   nav:
