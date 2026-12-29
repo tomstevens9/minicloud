@@ -26,6 +26,7 @@ Work is finished only when everything in `make check` passes, here or in CI on t
 - All new work must also be compatible with Terraform and OpenTofu, through the unmodified `hashicorp/aws` provider. `boto3` working isn't enough: the provider sends other parameters and reads back more. See "Requirements for every milestone" in `SPEC.md`.
 - Components use each other only through their public interfaces.
 - Don't silence a check with `noqa`, `type: ignore` or a config change without asking.
+- Add what people who run or use the server will notice to "Unreleased" in `CHANGELOG.md`. `docs/releasing.md` says how, and what counts as a breaking change.
 - Ask before adding a runtime dependency or going beyond the current milestone.
 
 ## Working style
