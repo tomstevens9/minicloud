@@ -443,6 +443,24 @@ def test_keeper_waits_if_podman_fails_after_a_task_was_stopped(tmp_path: Path) -
         asyncio.run(keep(store))
 
 
+def test_task_that_stopped_always_has_a_reason(tmp_path: Path) -> None:
+    class SlowContainers(RunningContainers):
+        async def create(self, *_: object) -> None:
+            raise TimeoutError
+
+    async def keep(store: Store) -> None:
+        service = store.get_service("home", "web")
+        keeper = Keeper(service, cast(Any, SlowContainers()), share(store, tmp_path), print)
+        await until(lambda: bool(keeper.stopped))
+        assert keeper.stopped[0].stopped_reason == "TimeoutError"
+        keeper.close()
+        await keeper.wait_closed()
+
+    with closing(Store(tmp_path)) as store:
+        make_service(store)
+        asyncio.run(keep(store))
+
+
 class ImpatientKeeper(Keeper):
     """Only notes how long it should wait, and for which deployment."""
 
