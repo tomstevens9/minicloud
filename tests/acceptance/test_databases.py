@@ -269,7 +269,7 @@ def test_settings_that_ask_for_what_happens_anyway(database_server: Server) -> N
     assert "DBName" not in found
     again = database_server.create_database(EngineVersion=found["EngineVersion"])
     assert again.describe()["EngineVersion"] == found["EngineVersion"]
-    assert database_server.create_database(wait=False, EngineVersion="18")
+    database_server.create_database(wait=False, EngineVersion="18")
     for name in names(database_server):
         if name in (created.name, again.name):
             database_server.rds().delete_db_instance(

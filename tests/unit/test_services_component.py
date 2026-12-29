@@ -239,7 +239,7 @@ def copy(source, target, size):
 shutil.copyfileobj = copy
 import_volume(pathlib.Path(sys.argv[1]), "photos", pathlib.Path(sys.argv[2]), 0)
 """
-    ended = subprocess.run([sys.executable, "-c", program, directory, source])
+    ended = subprocess.run([sys.executable, "-c", program, directory, source], check=False)
     assert ended.returncode == -signal.SIGTERM
 
 
@@ -435,6 +435,24 @@ def test_keeper_waits_if_podman_fails_after_a_task_was_stopped(tmp_path: Path) -
 
         containers.can_be_removed = True
         assert await until_running(keeper) != first
+        keeper.close()
+        await keeper.wait_closed()
+
+    with closing(Store(tmp_path)) as store:
+        make_service(store)
+        asyncio.run(keep(store))
+
+
+def test_task_that_ends_by_an_error_without_a_message_has_a_reason(tmp_path: Path) -> None:
+    class FailingContainers(RunningContainers):
+        async def create(self, *_: object) -> None:
+            raise OSError
+
+    async def keep(store: Store) -> None:
+        service = store.get_service("home", "web")
+        keeper = Keeper(service, cast(Any, FailingContainers()), share(store, tmp_path), print)
+        await until(lambda: bool(keeper.stopped))
+        assert keeper.stopped[0].stopped_reason == "OSError"
         keeper.close()
         await keeper.wait_closed()
 
