@@ -274,10 +274,13 @@ class Running:
         return PodmanUnavailable(message) if status == 125 else ContainerEnded(message)
 
     async def stop(self, *, cleanly: bool) -> None:
-        # More than once, because Podman may not have created the container yet.
-        while not self._ended.done():
+        # More than once, because Podman may not have created the container yet. SIGTERM cancels
+        # `_ended`, which then says nothing about the container.
+        while self._process.returncode is None:
             await self._container.remove(cleanly=cleanly)
-            await asyncio.wait([self._ended], timeout=1)
+            with suppress(TimeoutError):
+                async with asyncio.timeout(1):
+                    await self._process.wait()
         await self._ended
 
 

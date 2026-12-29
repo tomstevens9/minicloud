@@ -1,7 +1,11 @@
 """Parts of the services component that need no containers."""
 
 import asyncio
+import shutil
+import signal
+import subprocess
 import sys
+import tarfile
 from collections.abc import Callable, Iterator
 from contextlib import closing, contextmanager
 from dataclasses import replace
@@ -26,6 +30,7 @@ from minicloud.services import (
     Services,
     Status,
     Volume,
+    import_volume,
     remove_volume,
 )
 from minicloud.services.addresses import _parse_ipv4, _parse_ipv6, own_addresses
@@ -218,6 +223,65 @@ def test_starting_is_tried_again(
             await services.stop()
 
     asyncio.run(start())
+
+
+def interrupt_import(directory: Path, source: Path) -> None:
+    """End the command in the middle of copying the file."""
+    program = """
+import os, pathlib, shutil, signal, sys
+from minicloud.services import import_volume
+
+def copy(source, target, size):
+    target.write(source.read(size))
+    target.flush()
+    os.kill(os.getpid(), signal.SIGTERM)
+
+shutil.copyfileobj = copy
+import_volume(pathlib.Path(sys.argv[1]), "photos", pathlib.Path(sys.argv[2]), 0)
+"""
+    ended = subprocess.run([sys.executable, "-c", program, directory, source])
+    assert ended.returncode == -signal.SIGTERM
+
+
+def test_copy_of_an_interrupted_import_is_removed(services: Services, tmp_path: Path) -> None:
+    source, directory = tmp_path / "photos.tar", tmp_path / "services"
+    with tarfile.open(source, "w"):
+        pass
+    interrupt_import(directory, source)
+    assert list(directory.glob("import-*"))
+
+    async def start() -> None:
+        await services.start(no_databases)
+        try:
+            await until(lambda: not list(directory.glob("import-*")))
+        finally:
+            await services.stop()
+
+    asyncio.run(start())
+
+
+def test_import_goes_on_while_the_server_starts(
+    services: Services, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    source, directory = tmp_path / "photos.tar", tmp_path / "services"
+    with tarfile.open(source, "w"):
+        pass
+    copy = shutil.copyfileobj
+
+    async def start() -> None:
+        await services.start(no_databases)
+        try:
+            await until((directory / "backup-socket").exists)
+        finally:
+            await services.stop()
+
+    def copy_slowly(*arguments: Any) -> None:
+        asyncio.run(start())
+        copy(*arguments)
+
+    monkeypatch.setattr(shutil, "copyfileobj", copy_slowly)
+    import_volume(directory, "photos", source, 0)
+    assert (directory / "volumes" / "photos" / "backup.tar").read_bytes() == source.read_bytes()
 
 
 def test_no_backup_before_the_server_has_cleaned_up(services: Services, tmp_path: Path) -> None:
