@@ -58,8 +58,9 @@ REGION = "home-1"
 
 # Everything that JSON can hold, halves of characters included.
 any_text = st.text(st.characters(exclude_categories=[]))
+finite = st.floats(allow_nan=False, allow_infinity=False)
 json_values: st.SearchStrategy[Any] = st.recursive(
-    st.none() | st.booleans() | st.integers() | st.floats(allow_nan=False) | any_text,
+    st.none() | st.booleans() | st.integers() | finite | any_text,
     lambda values: st.lists(values, max_size=4) | st.dictionaries(any_text, values, max_size=4),
     max_leaves=8,
 )

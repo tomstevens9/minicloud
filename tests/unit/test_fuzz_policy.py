@@ -6,7 +6,7 @@ from dataclasses import dataclass
 from typing import Any
 
 import pytest
-from fuzzing import given, json_values, matches
+from fuzzing import given, json_values, matches, usually
 from hypothesis import example
 from hypothesis import strategies as st
 
@@ -137,14 +137,43 @@ elements = st.dictionaries(
     st.sampled_from([*names, "Condition", "Service"]),
     values | st.lists(values, max_size=3) | st.fixed_dictionaries({"Service": values}),
 )
-statements_ = st.fixed_dictionaries(
-    {"Effect": values, "Action": values},
-    optional={"Resource": values, "Sid": values, "Principal": elements, "Condition": elements},
+
+
+def changed(document: st.SearchStrategy[dict[str, Any]]) -> st.SearchStrategy[dict[str, Any]]:
+    """Half of them have one element that is new, or has another value."""
+    name = st.sampled_from([*names, "Condition", "Id", "NotResource", "effect"])
+    change = st.dictionaries(name, values | elements, min_size=1, max_size=1)
+    return document | st.builds(lambda right, wrong: right | wrong, document, change)
+
+
+permission = st.fixed_dictionaries(
+    {
+        "Effect": st.sampled_from(["Allow", "Deny"]),
+        "Action": st.sampled_from(["*", "s3:*", ["s3:Get*", "iam:*"]]),
+        "Resource": st.sampled_from(["*", "arn:aws:s3:::a", ["arn:aws:s3"]]),
+    },
+    optional={"Sid": st.sampled_from(["", "a", "b"])},
 )
-nearly = st.fixed_dictionaries(
-    {"Statement": statements_ | st.lists(statements_ | values, max_size=3)},
-    optional={"Version": values, "Id": values},
+trust = st.just(
+    {
+        "Effect": "Allow",
+        "Action": "sts:AssumeRole",
+        "Principal": {"Service": "lambda.amazonaws.com"},
+    }
 )
+
+
+def nearly(statement: st.SearchStrategy[dict[str, Any]]) -> st.SearchStrategy[dict[str, Any]]:
+    """Policies that are right but for a few elements. Random ones would never be accepted."""
+    one = changed(statement)
+    return changed(
+        st.fixed_dictionaries(
+            {"Statement": one | st.lists(one, min_size=1, max_size=2)},
+            optional={"Version": st.just("2012-10-17")},
+        )
+    )
+
+
 KNOWN = {"Version", "Statement", "Sid", "Effect", "Action", "Resource", "Principal"}
 
 
@@ -154,7 +183,12 @@ def used_names(document: Any) -> set[str]:
     return set(document) | {name for entry in entries for name in entry}
 
 
-@given(st.text() | (json_values | elements | nearly).map(json.dumps))
+@given(
+    usually(
+        (nearly(permission) | nearly(trust)).map(json.dumps),
+        st.text() | (json_values | elements).map(json.dumps),
+    )
+)
 @example("[" * 100_000)
 @example('{"Statement":' * 100_000)
 def test_any_document_is_followed_exactly_or_refused(document: str) -> None:

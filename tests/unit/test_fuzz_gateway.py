@@ -35,10 +35,16 @@ def stored_keys(client: Client) -> set[str]:
     }
 
 
+def remove_leftovers(client: Client) -> None:
+    """Of an example that failed. Otherwise the next ones would fail too, whatever they try."""
+    client.storage.delete_objects("bucket", stored_keys(client))
+
+
 @given(keys, st.binary(max_size=100), st.integers(0, 120), st.integers(0, 120))
 def test_object_survives_a_round_trip(
     client: Client, key: str, body: bytes, first: int, last: int
 ) -> None:
+    remove_leftovers(client)
     path = f"/bucket/{quote(key)}"
     assert client.send("PUT", path, body=body).status == 200
     assert stored_keys(client) == {key}
@@ -69,6 +75,7 @@ def test_chunked_body_is_never_stored(
     client: Client, sha256: str | None, encoding: str, body: bytes
 ) -> None:
     """Its chunk headers would end up in the object."""
+    remove_leftovers(client)
     headers = {"Content-Encoding": encoding}
     if sha256:
         headers |= {"X-Amz-Content-SHA256": sha256}
@@ -189,17 +196,23 @@ def test_any_s3_request_gets_an_answer(
 # What a policy may have in its white space and strings.
 sids = st.text("abc019", max_size=5)
 spaces = st.text(" \t\r\n", max_size=3)
+resource_names = st.text(st.characters(min_codepoint=32, max_codepoint=255), max_size=20).filter(
+    # Variables are not supported.
+    lambda name: "${" not in name
+)
 
 
-@given(sids, spaces, st.text(st.characters(min_codepoint=32, max_codepoint=255), max_size=20))
+@given(sids, spaces, resource_names)
 def test_policy_survives_a_form(client: Client, sid: str, space: str, name: str) -> None:
     if client.send("POST", body=iam("GetUser", UserName="a"), service="iam").status == 404:
         client.send("POST", body=iam("CreateUser", UserName="a"), service="iam")
-    resource = f"arn:aws:s3:::{name}".replace("${", "")
+    resource = f"arn:aws:s3:::{name}"
     statement = {"Sid": sid, "Effect": "Allow", "Action": "s3:*", "Resource": resource}
     document = json.dumps(
-        {"Version": "2012-10-17", "Statement": [statement]}, ensure_ascii=False
-    ).replace(", ", f",{space}")
+        {"Version": "2012-10-17", "Statement": [statement]},
+        ensure_ascii=False,
+        separators=(f",{space}", ": "),
+    )
     form = iam("PutUserPolicy", UserName="a", PolicyName="p", PolicyDocument=document)
     assert client.send("POST", body=form, service="iam").status == 200
     form = iam("GetUserPolicy", UserName="a", PolicyName="p")
@@ -306,6 +319,8 @@ def test_parameter_survives_a_round_trip(
         found: dict[str, Any] = answer.json()
         return found if answer.status == 200 else None
 
+    # An example that failed may have left it.
+    call("DeleteParameter", Name=name)
     kind = "SecureString" if secret else "String"
     if call("PutParameter", Name=name, Value=value, Type=kind) is None:
         return
