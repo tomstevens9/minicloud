@@ -52,8 +52,8 @@ select = [
     # What would stop every request while it waits. ASYNC110 has findings, so it isn't selected.
     "ASYNC100", "ASYNC105", "ASYNC109", "ASYNC115", "ASYNC116", "ASYNC2",
     "C90",
-    # Mistakes from Pylint. PLW0108 and PLW1510 have findings, and the rest is style.
-    "PLE", "PLW012", "PLW013", "PLW0177", "PLW02", "PLW04", "PLW06", "PLW07", "PLW150", "PLW1641",
+    # Mistakes from Pylint. PLW0108 has findings, and the rest is style.
+    "PLE", "PLW012", "PLW013", "PLW0177", "PLW02", "PLW04", "PLW06", "PLW07", "PLW15", "PLW1641",
     "PLW21", "PLW29",
     # Tests that can't fail, or that pass for the wrong reason. The rest of PT has findings or is style.
     "PT010", "PT011", "PT014", "PT015", "PT025", "PT026", "PT030", "PT031",
@@ -76,8 +76,8 @@ max-complexity = 21
 
 [tool.mypy]
 strict = true
-# A match that forgets a case, such as a new member of an enum.
-enable_error_code = ["exhaustive-match"]
+# A match that forgets a case, such as a new member of an enum, and conditions that are always true.
+enable_error_code = ["exhaustive-match", "truthy-bool"]
 
 # Only src, so that code used by nothing but a test counts as unused.
 [tool.vulture]

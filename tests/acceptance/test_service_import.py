@@ -74,6 +74,7 @@ def run_import(data_dir: Path, file: Path, name: str = NAME) -> subprocess.Compl
     """Run the command as the guide does: without what Podman needs."""
     return subprocess.run(
         [sys.executable, "-m", "minicloud", "import-volume", "--data-dir", data_dir, name, file],
+        check=False,
         capture_output=True,
         text=True,
         env={"PATH": "/usr/bin:/bin"},

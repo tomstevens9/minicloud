@@ -73,7 +73,7 @@ class Writer:
 def podman(*arguments: str) -> str:
     program = shutil.which("podman")
     assert program, "these tests need Podman: https://podman.io/docs/installation"
-    result = subprocess.run([program, *arguments], capture_output=True, text=True)
+    result = subprocess.run([program, *arguments], check=False, capture_output=True, text=True)
     assert result.returncode == 0, result.stdout + result.stderr
     return result.stdout
 
@@ -104,6 +104,7 @@ def run(command: str, data_dir: Path, file: Path) -> None:
     }
     result = subprocess.run(
         [sys.executable, "-m", "minicloud", command, "--data-dir", data_dir, file],
+        check=False,
         capture_output=True,
         text=True,
         env=environment,

@@ -289,6 +289,7 @@ class Tool:
         """The output of a command, which must exit with `status`."""
         result = subprocess.run(
             self.command(*arguments, "-no-color"),
+            check=False,
             cwd=self.directory,
             env=self.environment(server),
             stdin=subprocess.DEVNULL,

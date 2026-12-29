@@ -57,6 +57,7 @@ class Tool:
     def run(self, *arguments: str, input: str | None = None) -> subprocess.CompletedProcess[str]:
         return subprocess.run(
             [*self.command, *arguments],
+            check=False,
             input=input,
             capture_output=True,
             text=True,
@@ -115,7 +116,7 @@ def docker(tmp_path_factory: pytest.TempPathFactory) -> Iterator[Tool]:
     daemon = ["dockerd", "--host=unix:///var/run/docker.sock", "--bridge=none"]
     daemon += ["--iptables=false", "--ip6tables=false"]
     started = [program, "run", *options, "--name", name, DOCKER, *daemon]
-    succeed(subprocess.run(started, capture_output=True, text=True))
+    succeed(subprocess.run(started, check=False, capture_output=True, text=True))
     tool = Tool([program, "exec", "--interactive", name, "docker"], folder)
     try:
         deadline = time.monotonic() + 60
@@ -125,7 +126,7 @@ def docker(tmp_path_factory: pytest.TempPathFactory) -> Iterator[Tool]:
         yield tool
     finally:
         removal = [program, "rm", "--force", "--volumes", "--time", "1", name]
-        succeed(subprocess.run(removal, capture_output=True, text=True))
+        succeed(subprocess.run(removal, check=False, capture_output=True, text=True))
 
 
 @pytest.fixture(scope="module")
@@ -141,7 +142,7 @@ def podman(tmp_path_factory: pytest.TempPathFactory) -> Iterator[Tool]:
     )
     # The files belong to users that only Podman can act for.
     removal = [program, "unshare", "rm", "-rf", str(folder)]
-    succeed(subprocess.run(removal, capture_output=True, text=True))
+    succeed(subprocess.run(removal, check=False, capture_output=True, text=True))
 
 
 def _podman_program() -> str:

@@ -128,6 +128,7 @@ def run(command: str, data_dir: Path, argument: Path | str, status: int = 0) -> 
     }
     result = subprocess.run(
         [sys.executable, "-m", "minicloud", command, "--data-dir", data_dir, argument],
+        check=False,
         capture_output=True,
         text=True,
         env=environment,

@@ -44,7 +44,7 @@ def handler(event, context):
 def podman(*arguments: str, input: bytes = b"") -> bytes:
     program = shutil.which("podman")
     assert program, "these tests need Podman: https://podman.io/docs/installation"
-    result = subprocess.run([program, *arguments], input=input, capture_output=True)
+    result = subprocess.run([program, *arguments], check=False, input=input, capture_output=True)
     assert result.returncode == 0, (result.stdout + result.stderr).decode()
     return result.stdout
 

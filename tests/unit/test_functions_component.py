@@ -448,7 +448,7 @@ def test_user_ids_are_free(
     bash = shutil.which("bash")
     assert bash
 
-    result = subprocess.run([bash], input=script, capture_output=True, text=True)
+    result = subprocess.run([bash], check=False, input=script, capture_output=True, text=True)
 
     assert (result.returncode == 0) == (expected is not None), result.stderr
     assert (tmp_path / "subuid").read_text().strip() == (expected or taken.strip())
